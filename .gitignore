@@ -1,0 +1,10 @@
+data/
+.venv/
+__pycache__/
+*.pyc
+*.gguf
+*.safetensors
+models/
+.env
+*.duckdb
+*.duckdb.wal
