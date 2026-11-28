@@ -517,7 +517,7 @@ sources:
     cadence: monthly
     start_date: 1996-01-01
     env_key: FRED_API_KEY
-    params: {series: [DCOILBRENTEU, DCOILWTICO, DPNGASUSUSDM, DHOILNYH], freq: daily}
+    params: {series: [DCOILBRENTEU, DCOILWTICO, DHHNGSP, DHOILNYH], freq: daily}
   - id: eia
     layer: D
     transport: api
