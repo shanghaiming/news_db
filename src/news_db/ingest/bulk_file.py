@@ -8,9 +8,23 @@ from news_db.ingest.http import PoliteClient
 RAW_DL = config.RAW_DL
 
 
-def file_urls(source, since: dt.date, until: dt.date) -> list[str]:
+def file_urls(source, since: dt.date, until: dt.date, client=None) -> list[str]:
     files = source.params["files"]
     urls = []
+    for spec in [v for v in files.values() if isinstance(v, str)]:
+        if spec.startswith("page:"):
+            # the host rotates the direct link every edition (e.g. World Bank CMO); resolve it from the landing page
+            page_url = spec[5:]
+            c = client or PoliteClient(rate=1.0)
+            r = c.get(page_url)
+            r.raise_for_status()
+            import re
+            hits = re.findall(r'https?://[^\s"\'<>]+/' + re.escape(source.params["page_pattern"]), r.text)
+            if not hits:
+                raise RuntimeError(f"no {source.params['page_pattern']} linked from {page_url}")
+            urls.append(hits[-1])
+            if client is None:
+                c.close()
     if "yearly" in files:
         last_year = int(files.get("yearly_until", until.year))
         for y in range(since.year, min(until.year, last_year) + 1):
@@ -36,7 +50,7 @@ def _unzip_if_needed(path: Path) -> Path:
 def fetch(source, since: dt.date, until: dt.date):
     client = PoliteClient()
     try:
-        for url in file_urls(source, since, until):
+        for url in file_urls(source, since, until, client=client):
             dest = RAW_DL / source.id / url.rsplit("/", 1)[-1]
             client.download(url, dest)
             local = _unzip_if_needed(dest)

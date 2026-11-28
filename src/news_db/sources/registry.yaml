@@ -467,7 +467,9 @@ sources:
     cadence: monthly
     start_date: 1996-01-01
     params:
-      files: {yearly: "https://thedocs.worldbank.org/en/doc/5d903e848db1d1b83e0ec8f743e55570-0350012021/related/CMO-Historical-Data-Monthly.xlsx"}
+      # the direct link rotates with each quarterly CMO edition; resolve it from the landing page
+      files: {monthly: "page:https://www.worldbank.org/en/research/commodity-markets"}
+      page_pattern: CMO-Historical-Data-Monthly.xlsx
       id_cols: [date]
       prefix: pink
       freq: monthly

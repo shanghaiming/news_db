@@ -21,6 +21,16 @@ def test_file_urls_yearly_and_daily():
     assert urls[2:] == ["http://x/20130101.zip", "http://x/20130102.zip"]
 
 
+def test_file_urls_resolves_page_spec():
+    import httpx
+    s = _src(params={"files": {"monthly": "page:https://host/landing"}, "page_pattern": "CMO-Monthly.xlsx",
+                     "base_url": "http://x"})
+    def handler(request):
+        return httpx.Response(200, text='<a href="https://docs.host/v1/CMO-Monthly.xlsx">m</a><a href="/old/CMO-Monthly.xlsx">o</a>')
+    c = bulk_file.PoliteClient(rate=1000.0, transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    assert bulk_file.file_urls(s, dt.date(2024, 1, 1), dt.date(2024, 3, 1), client=c) == ["https://docs.host/v1/CMO-Monthly.xlsx"]
+
+
 def test_gdelt1_loader_filters_countries(tmp_path):
     row = ["1"] * 58
     row[1], row[7], row[17], row[26], row[28], row[32], row[57] = "19960305", "CH", "US", "190", "-10.0", "-2.5", "http://x/a"
