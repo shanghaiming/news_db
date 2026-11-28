@@ -195,6 +195,7 @@ def check(need_ram_gb: float = 0.0, need_vram_gb: float = 0.0) -> None:
 
 
 def duck_connect() -> duckdb.DuckDBPyConnection:
+    config.DUCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(config.DUCK_FILE))
     con.execute(f"SET memory_limit='{config.DUCK_MEMORY}'")
     con.execute(f"SET threads={config.DUCK_THREADS}")
@@ -262,8 +263,9 @@ def test_meminfo_parsing(monkeypatch):
 def test_duck_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "t.duckdb")
     con = resource.duck_connect()
-    assert con.execute("SELECT current_setting('threads')").fetchone()[0] == str(config.DUCK_THREADS)
-    assert con.execute("SELECT current_setting('memory_limit')").fetchone()[0].upper().startswith("4.0GB")
+    assert int(con.execute("SELECT current_setting('threads')").fetchone()[0]) == config.DUCK_THREADS
+    mem = str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0])   # e.g. "3.7 GiB" on DuckDB 2.x
+    assert float(mem.split()[0]) == pytest.approx(4.0, abs=0.4) and mem.upper().endswith("GIB")
     con.close()
 ```
 
