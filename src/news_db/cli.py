@@ -33,6 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
     cr = sub.add_parser("cron", help="print crontab lines")
     cr.add_argument("--root", default=str(Path.cwd()))
     cr.set_defaults(func=_cron)
+    va = sub.add_parser("validate", help="run all checks")
+    va.set_defaults(func=_validate)
+    rp = sub.add_parser("report", help="table counts and quality stats")
+    rp.set_defaults(func=_report)
+    fx = sub.add_parser("fixture", help="save a list/detail sample for a site_archive source")
+    fx.add_argument("--source", required=True)
+    fx.set_defaults(func=_fixture)
     return p
 
 
@@ -90,4 +97,26 @@ def _features(args) -> int:
 def _cron(args) -> int:
     from news_db.update import runner
     print(runner.cron_lines(args.root), end="")
+    return 0
+
+
+def _validate(args) -> int:
+    import json
+    from news_db.validate import checks
+    res = checks.run_all()
+    print(json.dumps(res, default=str, ensure_ascii=False, indent=1))
+    return 0 if checks.ok(res) else 2
+
+
+def _report(args) -> int:
+    import json
+    from news_db.validate import checks
+    print(json.dumps(checks.report(), default=str, ensure_ascii=False, indent=1))
+    return 0
+
+
+def _fixture(args) -> int:
+    import json
+    from news_db.validate import checks
+    print(json.dumps(checks.save_fixture(args.source), default=str, ensure_ascii=False))
     return 0

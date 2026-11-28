@@ -5359,8 +5359,6 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ```python
 import datetime as dt
 import json
-import pytest
-from news_db import config, registry
 from news_db.store import io
 from news_db.validate import checks
 
@@ -5416,7 +5414,6 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.validate'`
 `src/news_db/validate/__init__.py`: empty file.
 
 ```python
-import csv
 import datetime as dt
 import json
 import logging
@@ -5530,13 +5527,15 @@ def save_fixture(source_id: str, client=None) -> dict:
     r.raise_for_status()
     items = sa.extract_items(r.text, url, p)
     body = ""
+    det_text = ""
     if items:
         det = c.get(items[0]["url"])
-        _, body = sa.extract_body(det.text, items[0]["url"], p)
+        det_text = det.text
+        _, body = sa.extract_body(det_text, items[0]["url"], p)
     d = FIXTURES / source_id
     d.mkdir(parents=True, exist_ok=True)
     (d / "list.html").write_text(r.text, encoding="utf-8")
-    (d / "detail.html").write_text(det.text if items else "", encoding="utf-8")
+    (d / "detail.html").write_text(det_text, encoding="utf-8")
     (d / "items.json").write_text(json.dumps({"base_url": url, "params": p, "items": items[:50]}, ensure_ascii=False), encoding="utf-8")
     return {"source_id": source_id, "items": len(items), "first": items[0] if items else None, "body_len": len(body)}
 ```
