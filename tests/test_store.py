@@ -1,18 +1,6 @@
 import datetime as dt
-import pytest
-from news_db import config, resource
-from news_db.store import io, schema
-
-
-@pytest.fixture
-def store(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "DATA", tmp_path / "data")
-    monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
-    monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
-    for k, v in schema.dir_layout(tmp_path / "data").items():
-        config.PARQUET_DIRS[k] = v
-    schema.init_store()
-    yield
+from news_db import config
+from news_db.store import io
 
 
 def test_write_read_dedupe_latest(store):

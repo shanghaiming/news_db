@@ -6,7 +6,6 @@ import httpx
 from warcio.archiveiterator import ArchiveIterator
 from warcio.warcwriter import WARCWriter
 from warcio.statusandheaders import StatusAndHeaders
-from news_db import config
 from news_db.ingest import ccnews, http
 from news_db.store import io as store_io
 
@@ -66,17 +65,13 @@ def _client(warc_bytes: bytes):
     return c, hits
 
 
-def test_month_list_reads_paths_manifest(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "RUNS", tmp_path)
-    monkeypatch.setattr(http, "RUNS", tmp_path)
+def test_month_list_reads_paths_manifest():
     c, _ = _client(b"")
     assert ccnews.month_list(c, 2024, 1) == WARC_URLS
     assert ccnews.month_list(c, 2024, 2) == []
 
 
 def test_fetch_streams_and_resumes_per_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "RUNS", tmp_path / "runs")
-    monkeypatch.setattr(http, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(ccnews, "FLUSH_EVERY", 1)
     c, hits = _client(_warc(tmp_path / "x.warc.gz").read_bytes())
     src = SimpleNamespace(params={"domain_map": DOMAINS})

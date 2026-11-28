@@ -29,12 +29,11 @@ def test_robots_denied():
         c.get("https://a.test/private/1")
 
 
-def test_robots_exempt_host(monkeypatch, tmp_path):
+def test_robots_exempt_host():
     def handler(request):
         if request.url.path == "/robots.txt":
             return httpx.Response(200, text="User-agent: *\nDisallow: /")
         return httpx.Response(200, text="x")
-    monkeypatch.setattr(http, "RUNS", tmp_path)
     c = _client(handler)
     assert c.get("https://data.commoncrawl.org/crawl-data/x").text == "x"
     with pytest.raises(httpx.HTTPError):
@@ -57,10 +56,9 @@ def test_direct_hosts_bypass_proxy(monkeypatch):
     assert len(made) == 2
 
 
-def test_daily_quota(monkeypatch, tmp_path):
+def test_daily_quota():
     def handler(request):
         return httpx.Response(200, text="x")
-    monkeypatch.setattr(http, "RUNS", tmp_path)
     c = _client(handler, daily_quota=2)
     c.get("https://a.test/1"); c.get("https://a.test/2")
     assert c.daily_count("a.test") == 2

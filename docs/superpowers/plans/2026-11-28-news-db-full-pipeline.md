@@ -3109,44 +3109,75 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ### Task 11: Normalize raw rows into articles and official docs (dedupe, language)
 
 **Files:**
-- Create: `src/news_db/extract/__init__.py`, `src/news_db/extract/normalize.py`
+- Create: `src/news_db/extract/__init__.py`, `src/news_db/extract/normalize.py`, `tests/conftest.py`
+- Modify: `tests/test_store.py` (drop its local `store` fixture), `tests/test_http.py`, `tests/test_ccnews.py` (drop manual `RUNS` remaps)
 - Test: `tests/test_normalize.py`
 
 **Interfaces:**
 - Consumes: `raw` view, `io.write_table`, `io.hid`, `resource.duck_connect`
-- Produces: `normalize.canonical_url(url) -> str`; `normalize.simhash64(text) -> int`; `normalize.hamming(a, b) -> int`; `normalize.detect_lang(text) -> str`; `normalize.run(source_id: str | None = None, chunk: int = 5000) -> dict` (`{"articles": n, "official_docs": n, "duplicates": n}`); selects raw rows whose `raw_id` is absent from both target tables.
+- Produces: `normalize.canonical_url(url) -> str`; `normalize.simhash64(text) -> int`; `normalize.hamming(a, b) -> int`; `normalize.detect_lang(text) -> str` (`zh-cn`/`zh-tw` → `zh`); `normalize.run(source_id: str | None = None, chunk: int = 5000) -> dict` (`{"articles": n, "official_docs": n, "duplicates": n}`; `articles` counts unique new articles); selects raw rows whose `raw_id` is absent from both target tables. Every raw article row is written (so the anti-join is idempotent); a repeat — same canonical URL, or simhash within `HAMMING_TOLERANCE` = 3 found through four 16-bit bands, same source and day — is written with the first row's `article_id`, so `latest()` collapses it. Language comes from the registry `lang` of the source (`ccnews` rows carry the outlet id) and falls back to `langdetect`.
 
-- [ ] **Step 1: Write the failing test**
+`tests/conftest.py` provides two fixtures for the whole suite: an autouse `_scratch_dirs` that points `config.RUNS`, `http.RUNS`, `config.FEATURES`, `config.CACHE` at tmp (quota files and resume markers never land in the real `data/`), and `store` (the Task 2 fixture, moved here):
 
-`tests/test_normalize.py`:
 ```python
-import datetime as dt
 import pytest
 from news_db import config
-from news_db.store import io, schema
-from news_db.extract import normalize
+from news_db.ingest import http
+from news_db.store import schema
+
+
+@pytest.fixture(autouse=True)
+def _scratch_dirs(tmp_path, monkeypatch):
+    # quota files, resume markers and caches always go to tmp, never to the real data/ tree
+    monkeypatch.setattr(config, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(http, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(config, "FEATURES", tmp_path / "features")
+    monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
 
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
     monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
+    monkeypatch.setattr(http, "RUNS", tmp_path / "data" / "runs")
     monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
     for k, v in schema.dir_layout(tmp_path / "data").items():
         config.PARQUET_DIRS[k] = v
     schema.init_store()
     yield
+```
+
+- [ ] **Step 1: Write the failing test**
+
+`tests/test_normalize.py`:
+```python
+import datetime as dt
+from news_db.store import io
+from news_db.extract import normalize
 
 
 def test_canonical_url():
     assert normalize.canonical_url("https://www.Example.com/a/b/?utm_source=x&fbclid=y&id=3#frag") == "https://example.com/a/b?id=3"
+    assert normalize.canonical_url("http://www.bbc.co.uk/news/articles/c123?xtor=ES-211-") == "http://bbc.co.uk/news/articles/c123"
+
+
+PARA = ("Oil prices rose on Tuesday after producers agreed to deepen output cuts, traders said, although gains were limited by a stronger dollar "
+        "and lingering concerns about demand growth in Asia. Brent crude futures settled 2.1 percent higher at $78.40 a barrel while WTI closed at $73.85. "
+        "Analysts said the market would watch inventories data due on Wednesday, with several banks revising their price forecasts upward "
+        "following the announcement of the cuts, which take effect next month and run through the end of the year. " * 2)
+OTHER = ("The central bank left its policy rate unchanged on Thursday but signalled that further easing remains possible if inflation cools. " * 2)
 
 
 def test_simhash_near_duplicates():
-    a = normalize.simhash64("OPEC+ agrees to cut oil output by 1.2 million barrels per day")
-    b = normalize.simhash64("OPEC+ agrees to cut oil output by 1.2 million barrels per day, sources say")
-    c = normalize.simhash64("China releases January trade data with exports rising more than expected")
+    a = normalize.simhash64(PARA)
+    b = normalize.simhash64(PARA + " Sources say the deal could be extended if prices remain volatile.")
+    c = normalize.simhash64(OTHER)
     assert normalize.hamming(a, b) <= 3 and normalize.hamming(a, c) > 6
+
+
+def test_detect_lang():
+    assert normalize.detect_lang("Oil prices rose on Tuesday after producers agreed to deepen output cuts.") == "en"
+    assert normalize.detect_lang("人民银行开展逆回购操作，释放长期资金约一万亿元。") == "zh"
 
 
 def test_run_dedupes_and_splits_official(store):
@@ -3160,7 +3191,11 @@ def test_run_dedupes_and_splits_official(store):
     out = normalize.run()
     assert out == {"articles": 1, "official_docs": 1, "duplicates": 1}
     arts = io.read_table("articles")
+    assert len(arts) == 2   # the repeat is written too, sharing the first row's article_id and arts[0]["article_id"] == arts[1]["article_id"]
+    arts = io.read_table("articles", src=io.latest("articles", "article_id"))
+    assert len(arts) == 1
     assert arts[0]["url"] == "https://theguardian.com/a" and arts[0]["lead"] == "lead" and arts[0]["lang"] == "en"
+    assert arts[0]["keywords"] == '["oil"]' and arts[0]["article_id"] == normalize.io.hid("guardian", "https://theguardian.com/a")
     docs = io.read_table("official_docs")
     assert docs[0]["agency"] == "PBoC" and docs[0]["doc_type"] == "statement" and docs[0]["release_series_id"] == "pboc_omo"
     assert normalize.run() == {"articles": 0, "official_docs": 0, "duplicates": 0}
@@ -3169,7 +3204,7 @@ def test_run_dedupes_and_splits_official(store):
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_normalize.py -v`
-Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.extract'`
+Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.extract'` (then, after a first implementation: the short-sentence simhash test and the second `run()` expose the two design points above — repeats must be written with the shared `article_id`)
 
 - [ ] **Step 3: Implement normalize.py**
 
@@ -3182,11 +3217,13 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from langdetect import DetectorFactory, detect
 from langdetect.lang_detect_exception import LangDetectException
-from news_db.store import io, resource
+from news_db import registry, resource
+from news_db.store import io
 
 DetectorFactory.seed = 0
-STRIP_PARAMS = {"fbclid", "gclid", "ref", "ref_src", "mc_cid", "mc_eid"}
+STRIP_PARAMS = {"fbclid", "gclid", "ref", "ref_src", "mc_cid", "mc_eid", "xtor"}
 HAMMING_TOLERANCE = 3
+_LANG_ALIAS = {"zh-cn": "zh", "zh-tw": "zh"}
 
 
 def canonical_url(url: str) -> str:
@@ -3219,16 +3256,28 @@ def detect_lang(text: str) -> str:
     if not text or len(text) < 20:
         return ""
     try:
-        return detect(text[:1000])
+        code = detect(text[:1000])
     except LangDetectException:
         return ""
+    return _LANG_ALIAS.get(code, code)
+
+
+_LANGS: dict[str, str] | None = None
+
+
+def _source_lang(source_id: str) -> str:
+    """Registry language for the source (ccnews rows carry the outlet id as source_id); empty when unknown."""
+    global _LANGS
+    if _LANGS is None:
+        _LANGS = {s.id: s.lang for s in registry.load_registry().values()}
+    return _LANGS.get(source_id, "")
 
 
 def _pending_sql(source_id: str | None, kind: str) -> str:
     f = f"r.source_id = '{source_id}' AND " if source_id else ""
     return f"""
         SELECT r.* FROM raw r
-        LEFT JOIN (SELECT DISTINCT raw_id FROM articles UNION ALL SELECT DISTINCT raw_id FROM official_docs) d ON r.raw_id = d.raw_id
+        LEFT JOIN (SELECT DISTINCT raw_id FROM articles UNION SELECT DISTINCT raw_id FROM official_docs) d ON r.raw_id = d.raw_id
         WHERE d.raw_id IS NULL AND r.kind = '{kind}' AND {f}TRUE
         ORDER BY r.source_id, r.published_at, r.raw_id"""
 
@@ -3254,24 +3303,41 @@ def _extra(r: dict) -> dict:
         return {}
 
 
+def _bands(h: int) -> list[int]:
+    return [(h >> (16 * i)) & 0xFFFF for i in range(4)]   # distance <= 3 forces at least one identical 16-bit band
+
+
 def _article_rows(rows: list[dict]) -> tuple[list[dict], int]:
+    """Every raw row becomes an article row; repeats (same canonical URL or simhash within tolerance, same source and
+    day) get the first row's article_id so `latest()` collapses them and the anti-join stays idempotent."""
     out, dups = [], 0
-    groups: dict[tuple, list] = {}
+    urls: dict[tuple, dict[str, str]] = {}
+    bands: dict[tuple, list[tuple[int, str]]] = {}
     for r in rows:
         ex = _extra(r)
         curl = canonical_url(r["url"])
-        key = (r["source_id"], (r["published_at"] or io.now_utc()).date())
+        day = (r["source_id"], (r["published_at"] or io.now_utc()).date())
         text = (r.get("title") or "") + " " + (r.get("text") or "")
         h = simhash64(text)
-        g = groups.setdefault(key, {"urls": set(), "hashes": []})
-        if curl in g["urls"] or any(hamming(h, x) <= HAMMING_TOLERANCE for x in g["hashes"]):
-            dups += 1
-            continue
-        g["urls"].add(curl)
-        g["hashes"].append(h)
-        out.append({"article_id": io.hid(r["source_id"], curl), "source_id": r["source_id"], "url": curl,
+        seen = urls.setdefault(day, {})
+        aid = seen.get(curl)
+        if aid is None:
+            for i, b in enumerate(_bands(h)):
+                for h0, a0 in bands.get(day + (i, b), []):
+                    if hamming(h, h0) <= HAMMING_TOLERANCE:
+                        aid = a0
+                        break
+                if aid:
+                    break
+        dups += aid is not None
+        if aid is None:
+            aid = io.hid(r["source_id"], curl)
+            seen[curl] = aid
+            for i, b in enumerate(_bands(h)):
+                bands.setdefault(day + (i, b), []).append((h, aid))
+        out.append({"article_id": aid, "source_id": r["source_id"], "url": curl,
                     "title": r.get("title"), "lead": ex.get("lead"), "body": r.get("text"),
-                    "keywords": ex.get("keywords") or [], "lang": detect_lang(text),
+                    "keywords": ex.get("keywords") or [], "lang": _source_lang(r["source_id"]) or detect_lang(text),
                     "published_at": r["published_at"], "retrieved_at": r["retrieved_at"], "raw_id": r["raw_id"]})
     return out, dups
 
@@ -3292,7 +3358,7 @@ def run(source_id: str | None = None, chunk: int = 5000) -> dict:
     n_art = n_doc = n_dup = 0
     for rows in _iter_pending(source_id, "article", chunk):
         out, d = _article_rows(rows)
-        n_art += io.write_table("articles", out)
+        n_art += io.write_table("articles", out) - d
         n_dup += d
     for rows in _iter_pending(source_id, "official", chunk):
         n_doc += io.write_table("official_docs", _official_rows(rows))
@@ -3303,13 +3369,13 @@ Memory note: `_pending_sql` is an anti-join executed by DuckDB under the 4 GB li
 
 - [ ] **Step 4: Run tests**
 
-Run: `uv run pytest tests/test_normalize.py -v`
-Expected: 3 passed
+Run: `uv run pytest -q`
+Expected: 41 passed
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/news_db/extract tests/test_normalize.py
+git add src/news_db/extract tests/conftest.py tests/test_normalize.py tests/test_store.py tests/test_http.py tests/test_ccnews.py
 git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit -m "feat: normalize raw rows into articles and official docs with dedupe
 
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
@@ -3356,7 +3422,7 @@ def test_rule_score_hits_subtopics():
     assert s3 == 0.0 and hits3 == {}
 
 
-def test_rules_run_scores_pending(store_fixture):
+def test_rules_run_scores_pending(store):
     t = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
     io.write_table("articles", [{"article_id": "a1", "source_id": "guardian", "url": "u", "title": "OPEC+ agrees to output cut", "lead": None, "body": "Oil rose.", "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r1"}])
     assert rules.run() == 1
@@ -3364,23 +3430,7 @@ def test_rules_run_scores_pending(store_fixture):
     assert rows[0]["stage"] == "rules" and rows[0]["rule_score"] > 0.5 and rows[0]["relevant_score"] == rows[0]["rule_score"]
     assert rules.run() == 0
 ```
-Add the shared fixture to `tests/conftest.py`:
-```python
-import pytest
-from news_db import config
-from news_db.store import schema
-
-
-@pytest.fixture
-def store_fixture(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "DATA", tmp_path / "data")
-    monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
-    monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
-    for k, v in schema.dir_layout(tmp_path / "data").items():
-        config.PARQUET_DIRS[k] = v
-    schema.init_store()
-    yield
-```
+(`tests/conftest.py` from Task 11 already provides `store`.)
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -3675,7 +3725,7 @@ def test_score_chunk_picks_best():
     assert embed.score_chunk(["t1", "t2"], ["a", "b"], protos, enc) == [(pytest.approx(0.9), "a"), (pytest.approx(0.8), "b")]
 
 
-def test_run_updates_stage(store_fixture, monkeypatch, tmp_path):
+def test_run_updates_stage(store, monkeypatch, tmp_path):
     t = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
     io.write_table("articles", [{"article_id": "a1", "source_id": "g", "url": "u", "title": "OPEC cut", "lead": None, "body": "Oil.", "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r"},
                                 {"article_id": "a2", "source_id": "g", "url": "u2", "title": "Sports", "lead": None, "body": "Game.", "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r2"}])
@@ -3839,7 +3889,7 @@ def test_prompt_lists_taxonomy():
     assert msgs[0]["role"] == "system" and "opec_quota" in msgs[0]["content"] and msgs[1]["content"].startswith("OPEC cut")
 
 
-def test_run_writes_coarse_rows(store_fixture, monkeypatch):
+def test_run_writes_coarse_rows(store, monkeypatch):
     t = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
     io.write_table("articles", [
         {"article_id": "a1", "source_id": "g", "url": "u1", "title": "OPEC cut", "lead": None, "body": "Oil.", "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r1"},
@@ -4074,7 +4124,7 @@ def _worker(monkeypatch, answers):
     return calls
 
 
-def test_submit_run_collect_roundtrip(store_fixture, monkeypatch):
+def test_submit_run_collect_roundtrip(store, monkeypatch):
     _seed()
     pending = fine.items_pending()
     assert {p["key"] for p in pending} == {"art-1", "doc-9"}
@@ -4094,7 +4144,7 @@ def test_submit_run_collect_roundtrip(store_fixture, monkeypatch):
     assert fine.items_pending() == [] and fine.run() == 0
 
 
-def test_run_stops_on_quota_and_resumes(store_fixture, monkeypatch):
+def test_run_stops_on_quota_and_resumes(store, monkeypatch):
     _seed()
     fine.submit()
     def exhausted(items):
@@ -4114,7 +4164,7 @@ def test_run_stops_on_quota_and_resumes(store_fixture, monkeypatch):
     assert {r["status"] for r in io.query_duck("fine_runs")} == {"done"} and io.query_duck("batches")[0]["status"] == "ended"
 
 
-def test_errored_after_max_attempts(store_fixture, monkeypatch):
+def test_errored_after_max_attempts(store, monkeypatch):
     _seed()
     fine.submit()
     monkeypatch.setattr(fine, "_call_claude", lambda items: ("", {}))              # empty answer
@@ -4625,7 +4675,7 @@ def _rows():
     return coded, extracted, series
 
 
-def test_monthly_and_weekly_aggregates(store_fixture):
+def test_monthly_and_weekly_aggregates(store):
     coded, extracted, series = _rows()
     io.write_table("events_coded", coded); io.write_table("events_extracted", extracted); io.write_table("series", series)
     out = aggregate.build("monthly")
@@ -4645,7 +4695,7 @@ def test_monthly_and_weekly_aggregates(store_fixture):
     assert all(r["period_end"].weekday() == 6 for r in dfw)
 
 
-def test_release_calendar(store_fixture):
+def test_release_calendar(store):
     t = dt.datetime(2024, 3, 5, tzinfo=dt.timezone.utc)
     io.write_table("official_docs", [{"doc_id": "d1", "source_id": "cn-nbs", "agency": "NBS", "country": "CHN", "doc_type": "release", "title": "CPI", "body": "x", "published_at": t, "retrieved_at": t, "url": "u", "scheduled": True, "release_series_id": "cn_cpi", "policy_stance": None, "raw_id": "r"},
                                      {"doc_id": "d2", "source_id": "cn-nbs", "agency": "NBS", "country": "CHN", "doc_type": "release", "title": "speech", "body": "x", "published_at": t, "retrieved_at": t, "url": "u", "scheduled": False, "release_series_id": None, "policy_stance": None, "raw_id": "r"}])
@@ -4653,7 +4703,7 @@ def test_release_calendar(store_fixture):
     rows = io.read_table("release_calendar")
     assert rows[0]["release_series_id"] == "cn_cpi" and rows[0]["actual_date"] == t
 ```
-(`config.FEATURES` must be remapped in `tests/conftest.py`'s `store_fixture`: add `monkeypatch.setattr(config, "FEATURES", tmp_path / "data" / "features")`.)
+(`config.FEATURES` must be remapped in `tests/conftest.py`'s `store`: add `monkeypatch.setattr(config, "FEATURES", tmp_path / "data" / "features")`.)
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -4795,7 +4845,7 @@ def test_select_sources():
     assert not ({"ccnews-panel", "icews", "gdelt2-agg"} & weekly)
 
 
-def test_update_runs_pipeline_in_order(store_fixture, monkeypatch):
+def test_update_runs_pipeline_in_order(store, monkeypatch):
     calls = []
     monkeypatch.setattr(runner.shutil, "which", lambda name: "/usr/bin/claude")
     def _boom(**kw):
@@ -4815,7 +4865,7 @@ def test_update_runs_pipeline_in_order(store_fixture, monkeypatch):
     assert out["embed"] == "skipped" and out["fine_submitted"] == 0 and out["fine_groups"] == 0 and out["fine_collected"] == 0
 
 
-def test_update_skips_fine_without_claude_cli(store_fixture, monkeypatch):
+def test_update_skips_fine_without_claude_cli(store, monkeypatch):
     calls = []
     monkeypatch.setattr(runner.shutil, "which", lambda name: None)
     monkeypatch.setattr(base, "run_source", lambda sid, since=None, until=None: {"status": "success", "records": 0})
@@ -5009,7 +5059,7 @@ def _ev(sector, sub, actor, d, target=None, direction=None):
             "policy_stance": "none", "confidence": 0.9, "extractor_version": "0.1.0", "prompt_version": "p1"}
 
 
-def test_known_events_window(store_fixture):
+def test_known_events_window(store):
     d = dt.datetime(2018, 3, 25, tzinfo=dt.timezone.utc)
     io.write_table("events_extracted", [_ev("trade_policy", "tariffs", "USA", d + dt.timedelta(days=i), target="CHN") for i in range(3)])
     io.write_table("events_extracted", [_ev("energy", "opec_quota", "SAU", dt.datetime(2014, 11, 30, tzinfo=dt.timezone.utc))])
@@ -5018,7 +5068,7 @@ def test_known_events_window(store_fixture):
     assert res["OPEC holds output"]["ok"] is False and res["OPEC holds output"]["found"] == 1
 
 
-def test_continuity_flags_drop(store_fixture):
+def test_continuity_flags_drop(store):
     rows = []
     for m, n in [(1, 150), (2, 160), (3, 40)]:
         for i in range(n):
@@ -5029,7 +5079,7 @@ def test_continuity_flags_drop(store_fixture):
     assert [(f["mo"], f["n"], f["prev"]) for f in flags] == [(dt.date(2024, 3, 1), 40, 160)]
 
 
-def test_pit_and_fixtures(store_fixture, tmp_path, monkeypatch):
+def test_pit_and_fixtures(store, tmp_path, monkeypatch):
     io.write_table("articles", [{"article_id": "a1", "source_id": "g", "url": "u", "title": "t", "lead": None, "body": "b", "keywords": None, "lang": "en",
                                  "published_at": dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc), "retrieved_at": dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc), "raw_id": "r"}])
     assert checks.check_pit() == {"checked": 1, "violations": 1}
@@ -5255,7 +5305,7 @@ def _art(i, lang="en"):
             "published_at": t, "retrieved_at": t, "raw_id": f"r{i}"}
 
 
-def test_sample_stratifies_and_writes_csv(store_fixture, tmp_path):
+def test_sample_stratifies_and_writes_csv(store, tmp_path):
     io.write_table("articles", [_art(i, "en" if i % 2 else "zh") for i in range(40)])
     io.write_table("article_scores", [{"article_id": f"a{i}", "rule_score": 0.6, "rule_hits": {}, "sub_topic_emb": None, "max_sim": None, "relevant_score": 0.6, "stage": "embedded", "updated_at": dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)} for i in range(40)])
     out = evaluate.sample(n_articles=10, n_docs=0, out=tmp_path / "labels.csv")
@@ -5264,7 +5314,7 @@ def test_sample_stratifies_and_writes_csv(store_fixture, tmp_path):
     assert {"key", "kind", "article_id", "label_sector", "label_sub_topic", "label_event_type", "label_direction", "label_policy_stance"} <= set(rows[0])
 
 
-def test_run_computes_metrics(store_fixture, tmp_path):
+def test_run_computes_metrics(store, tmp_path):
     t = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
     io.write_table("articles", [_art(i) for i in range(4)])
     io.write_table("coarse", [{"article_id": f"a{i}", "is_event": True, "sector": "energy" if i < 3 else "macro", "sub_topic": "opec_quota", "direction": "bullish",
