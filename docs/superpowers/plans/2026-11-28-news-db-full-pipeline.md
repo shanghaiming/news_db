@@ -5644,7 +5644,10 @@ def test_run_computes_metrics(store, tmp_path):
     m = evaluate.run(labels)
     assert m["sector"] == {"precision": 0.75, "recall": 0.75, "f1": 0.75, "n": 4}
     assert m["event_type"] == {"precision": 1.0, "recall": 0.75, "f1": pytest.approx(0.857, abs=0.01), "n": 4}
-    assert m["direction_acc"] == 1.0 and m["pass"] is True
+    assert m["direction_acc"] == 1.0
+    assert m["pass"] is False   # sector f1 0.75 is below the 0.85 threshold
+    evaluate.THRESHOLDS["sector"] = 0.7
+    assert evaluate.run(labels)["pass"] is True
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -5656,7 +5659,6 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.extract.evalu
 
 ```python
 import csv
-import datetime as dt
 from pathlib import Path
 from news_db import config, resource
 from news_db.store import io
@@ -5688,7 +5690,7 @@ def sample(n_articles: int = 300, n_docs: int = 100, seed: int = 0, out: Path = 
 def _prf(pairs: list[tuple[str, str]]) -> dict:
     tp = sum(1 for p, y in pairs if p == y and p != "")
     fp = sum(1 for p, y in pairs if p != y and p != "")
-    fn = sum(1 for p, y in pairs if p != y and p == "")
+    fn = sum(1 for p, y in pairs if p != y)   # a wrong non-empty prediction also misses the true label
     prec = tp / (tp + fp) if tp + fp else 0.0
     rec = tp / (tp + fn) if tp + fn else 0.0
     return {"precision": round(prec, 3), "recall": round(rec, 3), "f1": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0, "n": len(pairs)}
@@ -5780,7 +5782,7 @@ top up by hand-picking articles from that language before scoring.
 - [ ] **Step 5: Run tests**
 
 Run: `uv run pytest tests/test_evaluate.py -v`
-Expected: 2 passed
+Expected: 2 passed (`_prf` counts a wrong non-empty prediction as both FP and FN)
 
 - [ ] **Step 6: Commit**
 

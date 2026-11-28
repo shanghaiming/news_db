@@ -40,6 +40,15 @@ def build_parser() -> argparse.ArgumentParser:
     fx = sub.add_parser("fixture", help="save a list/detail sample for a site_archive source")
     fx.add_argument("--source", required=True)
     fx.set_defaults(func=_fixture)
+    sm = sub.add_parser("sample", help="draw the evaluation sample")
+    sm.add_argument("--n-articles", type=int, default=300)
+    sm.add_argument("--n-docs", type=int, default=100)
+    sm.add_argument("--seed", type=int, default=0)
+    sm.add_argument("--out", default=None)
+    sm.set_defaults(func=_sample)
+    ev = sub.add_parser("evaluate", help="score labels against extractor output")
+    ev.add_argument("--labels", default="tests/labels/labels.csv")
+    ev.set_defaults(func=_evaluate)
     return p
 
 
@@ -120,3 +129,19 @@ def _fixture(args) -> int:
     from news_db.validate import checks
     print(json.dumps(checks.save_fixture(args.source), default=str, ensure_ascii=False))
     return 0
+
+
+def _sample(args) -> int:
+    from pathlib import Path
+    from news_db.extract import evaluate
+    print(evaluate.sample(args.n_articles, args.n_docs, args.seed, Path(args.out) if args.out else None))
+    return 0
+
+
+def _evaluate(args) -> int:
+    import json
+    from pathlib import Path
+    from news_db.extract import evaluate
+    m = evaluate.run(Path(args.labels))
+    print(json.dumps(m, indent=1))
+    return 0 if m["pass"] else 2
