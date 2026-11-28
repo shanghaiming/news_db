@@ -48,7 +48,8 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
     today = dt.date.today()
     wm = get_watermark(source_id)
     start = _parse_date(since, None) or _parse_date(wm.get("last_published_at"), None) or _parse_date(src.start_date, today)
-    since_d = start - dt.timedelta(days=2)
+    # month-granular transports (ccnews) must not let the -2 day buffer pull in the previous month
+    since_d = start if src.transport == "ccnews" else start - dt.timedelta(days=2)
     until_d = _parse_date(until, today)
     if src.end_date:
         until_d = min(until_d, _parse_date(src.end_date, today))   # archives that stop at a fixed date
