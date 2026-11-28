@@ -149,8 +149,11 @@ def _obs_date(keys: dict) -> str | None:
     y = keys.get("year")
     if not y:
         return None
+    s = str(y)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
     m = keys.get("month") or 12
-    return f"{int(y)}-{int(m):02d}-01"
+    return f"{int(s)}-{int(m):02d}-01"
 
 
 def pink_sheet(path: Path, source):

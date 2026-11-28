@@ -58,6 +58,8 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
         return _finish(run_id, source_id, started, 0, "failed", f"missing env {missing}")
     if src.params.get("robots_blocked"):
         return _finish(run_id, source_id, started, 0, "blocked", "site robots.txt forbids crawling; needs a wayback transport")
+    if src.params.get("blocked"):
+        return _finish(run_id, source_id, started, 0, "blocked", str(src.params["blocked"]))
     if until_d < since_d:
         return _finish(run_id, source_id, started, 0, "success", None)
     try:

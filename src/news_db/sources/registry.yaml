@@ -52,7 +52,7 @@ sources:
     cadence: yearly
     start_date: 1996-01-01
     params:
-      files: {yearly: "https://ucdp.uu.se/downloads/caled/ged201-csv.zip"}
+      files: {yearly: "https://ucdp.uu.se/downloads/ged/ged241-csv.zip"}   # latest GED version, 1989-2024 in one file
   - id: vdem
     layer: A
     transport: bulk_file
@@ -61,6 +61,7 @@ sources:
     cadence: yearly
     start_date: 1996-01-01
     params:
+      blocked: "v-dem.net downloads need a login; save Country_Level_V-Dem_Core.csv into data/_downloads/vdem/"
       files: {yearly: "https://v-dem.net/media/datasets/the_v-dem_dataset/country/Country_Level_V-Dem_Core.csv"}
       id_cols: [country_id, country_name, year]
       iso_col: country_id
@@ -75,12 +76,12 @@ sources:
     cadence: yearly
     start_date: 1996-01-01
     params:
-      files: {yearly: "https://raw.githubusercontent.com/ericdramos/dpi/main/DPI2020.csv"}
-      id_cols: [countryname, ifscode, year]
-      iso_col: ifscode
+      files: {yearly: "https://data.iadb.org/files/download/30f45628-8608-4c0c-ad55-bc4c870dd62d"}   # DPI2023 csv, IDB open data
+      id_cols: [countryname, ifs, year]
+      iso_col: ifs
       prefix: dpi
       freq: yearly
-      value_cols: [execrnd, govfrac, stexhogl, oppmgt, fraud, ststrict]
+      value_cols: [fraud, govfrac, tensys_strict, checks, polariz]
   - id: reign
     layer: A
     transport: bulk_file
@@ -89,7 +90,8 @@ sources:
     cadence: monthly
     start_date: 1996-01-01
     params:
-      files: {yearly: "https://raw.githubusercontent.com/OEFData/REIGN/master/REIGN_YYYYMM.csv"}
+      # public monthly snapshots stopped 2021-08; this snapshot covers 1996-2021 (newer REIGN needs their site)
+      files: {yearly: "https://raw.githubusercontent.com/OEFDataScience/REIGN.github.io/gh-pages/data_sets/REIGN_2021_8.csv"}
       id_cols: [ccode, leader, year, month]
       iso_col: ccode
       prefix: reign
@@ -103,11 +105,11 @@ sources:
     cadence: monthly
     start_date: 1996-01-01
     params:
-      files: {yearly: "https://www.policyuncertainty.com/media/All_Daily_Policy_Data.csv"}
-      id_cols: [date]
-      prefix: epu_daily
-      freq: daily
-      value_cols: [US, China, Japan, Europe, Germany, France, UK, Italy, Spain]
+      files: {monthly: "https://www.policyuncertainty.com/media/All_Country_Data.xlsx"}
+      id_cols: [year, month]
+      prefix: epu
+      freq: monthly
+      value_cols: [GEPU_current, China, France, Germany, Italy, Japan, Spain, UK, US]
   - id: gsdb
     layer: A
     transport: bulk_file
@@ -116,6 +118,7 @@ sources:
     cadence: yearly
     start_date: 1996-01-01
     params:
+      blocked: "GSDB downloads move between unibo/globalsanctionsdatabase.com; save the xlsx into data/_downloads/gsdb/"
       files: {yearly: "https://sites.tcdn.unibo.it/gsdb/wp-content/uploads/2024/06/GSDB dataset_V2024.xlsx"}
 
   # ---------- B layer: narrative panel ----------
