@@ -4953,6 +4953,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 **Files:**
 - Create: `src/news_db/features/__init__.py`, `src/news_db/features/aggregate.py`
 - Modify: `src/news_db/store/schema.py` (add `events_all` view in `init_store`)
+- Note: `config.FEATURES` is already remapped for every test by `tests/conftest.py`'s autouse `_scratch_dirs` fixture
 - Test: `tests/test_features.py`
 
 **Interfaces:**
@@ -4965,7 +4966,6 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ```python
 import datetime as dt
 import pyarrow.parquet as pq
-import pytest
 from news_db import config
 from news_db.store import io
 from news_db.features import aggregate
@@ -4991,7 +4991,7 @@ def test_monthly_and_weekly_aggregates(store):
     coded, extracted, series = _rows()
     io.write_table("events_coded", coded); io.write_table("events_extracted", extracted); io.write_table("series", series)
     out = aggregate.build("monthly")
-    assert out["events"] == 2
+    assert out["events"] == 3   # jan geopolitics/conflict, jan energy/opec_quota, feb energy/opec_quota
     df = pq.read_table(config.FEATURES / "features_monthly.parquet").to_pylist()
     jan = [r for r in df if r["period_end"].year == 2024 and r["period_end"].month == 1]
     assert {(r["sector"], r["sub_topic"], r["actor_country"]) for r in jan} == {("geopolitics", "conflict", "RUS"), ("energy", "opec_quota", "SAU")}
@@ -5040,6 +5040,8 @@ In `store/schema.py` `init_store()` add after the `coarse_v` view:
 ```python
 import datetime as dt
 from news_db import config, resource
+import datetime as dt
+from news_db import config, resource
 from news_db.store import io
 
 
@@ -5051,7 +5053,7 @@ EVENTS_SQL = """
 WITH ev AS (SELECT {period} AS period_end, * FROM events_all WHERE d IS NOT NULL AND d >= $since AND d <= $until),
 arts AS (SELECT {period_a} AS period_end, COUNT(*) AS n_articles_relevant FROM articles_v
          WHERE relevant_score >= 0.5 AND published_at >= $since AND published_at <= $until GROUP BY 1)
-SELECT e.period_end, $freq AS freq, e.sector, e.sub_topic, e.actor_country,
+SELECT e.period_end, '{freq}' AS freq, e.sector, e.sub_topic, e.actor_country,
        COUNT(*) FILTER (WHERE origin = 'extracted') AS n_extracted,
        COUNT(*) FILTER (WHERE origin = 'coded') AS n_coded,
        COUNT(*) FILTER (WHERE direction = 'bullish') AS n_bullish,
@@ -5093,8 +5095,8 @@ def build(freq: str, since: str | None = None, until: str | None = None) -> dict
     con = resource.duck_connect()
     try:
         s, u = _bounds(since, until)
-        params = {"since": s, "until": u, "freq": freq}
-        n_events = _copy(con, EVENTS_SQL.format(period=period_end(freq, "d"), period_a=period_end(freq, "published_at")),
+        params = {"since": s, "until": u}
+        n_events = _copy(con, EVENTS_SQL.format(period=period_end(freq, "d"), period_a=period_end(freq, "published_at"), freq=freq),
                          params, config.FEATURES / f"features_{freq}.parquet")
         n_series = _copy(con, SERIES_SQL.format(period=period_end(freq, "obs_date"), freqs=SERIES_FREQS[freq]),
                          params, config.FEATURES / f"series_{freq}.parquet")
@@ -5118,7 +5120,7 @@ def build_release_calendar() -> int:
 - [ ] **Step 4: Run tests**
 
 Run: `uv run pytest tests/test_features.py -v`
-Expected: 2 passed
+Expected: 2 passed (`$freq` cannot be a prepared parameter inside `COPY (...)
 
 - [ ] **Step 5: Commit**
 

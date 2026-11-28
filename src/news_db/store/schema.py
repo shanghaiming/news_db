@@ -72,6 +72,13 @@ def init_store() -> None:
         con.execute(f"CREATE OR REPLACE VIEW {name} AS SELECT * FROM read_parquet('{pattern}', union_by_name=true, hive_partitioning=false)")
     con.execute("CREATE OR REPLACE VIEW articles_v AS SELECT a.*, s.rule_score, s.rule_hits, s.sub_topic_emb, s.max_sim, s.relevant_score, s.stage FROM articles a LEFT JOIN (" + io.latest("article_scores", "article_id") + ") s USING (article_id)")
     con.execute("CREATE OR REPLACE VIEW coarse_v AS SELECT * FROM (" + io.latest("coarse", "article_id") + ")")
+    con.execute("""CREATE OR REPLACE VIEW events_all AS
+        SELECT source_event_id AS event_id, 'coded' AS origin, scheme, event_date AS d, actor_country, action_country AS target_country,
+               event_code, event_label, sector, sub_topic, NULL AS direction, 'coded' AS event_type, tone, NULL AS policy_stance, magnitude_value, magnitude_unit
+        FROM events_coded
+        UNION ALL
+        SELECT event_id, 'extracted', 'fine', published_at, actor_country, target_country, NULL, NULL, sector, sub_topic, direction, event_type, NULL, policy_stance, magnitude_value, magnitude_unit
+        FROM events_extracted WHERE sector IS NOT NULL""")
     for ddl in DUCK_TABLES.values():
         con.execute(ddl)
     con.close()
