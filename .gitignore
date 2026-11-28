@@ -8,3 +8,4 @@ models/
 .env
 *.duckdb
 *.duckdb.wal
+.pytest_cache/
