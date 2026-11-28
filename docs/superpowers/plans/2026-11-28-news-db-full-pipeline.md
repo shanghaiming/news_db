@@ -3389,27 +3389,32 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Test: `tests/test_rules.py`
 
 **Interfaces:**
-- Produces: `taxonomy.load(path=None) -> dict` (parsed YAML); `taxonomy.sectors() -> list[str]`; `taxonomy.sub_topics(sector) -> list[str]`; `taxonomy.map_coded(scheme: str, code: str | None, label: str | None) -> tuple[str | None, str | None]`; `rules.compile_lexicon(path=None) -> dict[str, re.Pattern]`; `rules.score(text: str, lexicon=None) -> tuple[float, dict]` (`rule_score`, `{sub_topic: hits}`); `rules.run(chunk: int = 5000) -> int` (scores articles whose latest `article_scores.stage` is absent; writes `article_scores` rows with `stage="rules"`).
+- Produces: `taxonomy.load(path=None) -> dict` (parsed YAML); `taxonomy.sectors() -> list[str]`; `taxonomy.sub_topics(sector) -> list[str]`; `taxonomy.all_sub_topics() -> dict[str, str]` (sub-topic → sector); `taxonomy.map_coded(scheme: str, code: str | None, label: str | None) -> tuple[str | None, str | None]` — GDELT (`gdelt1`/`gdelt2`) by two-digit CAMEO prefix, GTA by measure + title (`gta_labels`, default `quotas`), ICEWS by its event-type label (`icews_labels`), `gsdb`/`ties` → sanctions, `ucdp`/`acled` → conflict; `rules.compile_lexicon(path=None) -> dict[str, re.Pattern]`; `rules.score(text: str, lexicon=None) -> tuple[float, dict]` (`min(1, hits / THRESHOLD_HITS=3)`, `{sub_topic: hits}`); `rules.run(chunk: int = 5000) -> int` (scores each `article_id` without an `article_scores` row — `GROUP BY article_id` with `any_value`, so repeat rows from Task 11 score once; writes `article_scores` rows with `stage="rules"`).
+Lexicon matching conventions: ASCII terms match whole words only (`war` never hits `toward`, `mine` is not a term), a trailing `*` matches any suffix (`sanction*`, `tariff*`, `refin*`), CJK terms match as substrings, everything is case-insensitive.
 
 - [ ] **Step 1: Write the failing test**
 
 `tests/test_rules.py`:
 ```python
 import datetime as dt
-import pytest
-from news_db import config
-from news_db.store import io, schema
+from news_db.store import io
 from news_db.extract import rules, taxonomy
 
 
 def test_taxonomy_shapes():
     assert "energy" in taxonomy.sectors()
     assert "opec_quota" in taxonomy.sub_topics("energy")
+    assert taxonomy.all_sub_topics()["opec_quota"] == "energy"
     assert taxonomy.map_coded("gdelt1", "190", None) == ("geopolitics", "conflict")
     assert taxonomy.map_coded("gdelt1", "042", None) == ("geopolitics", "diplomacy")
+    assert taxonomy.map_coded("gdelt2", "190", None) == ("geopolitics", "conflict")
+    assert taxonomy.map_coded("icews", None, "Fight with artillery and tanks") == ("geopolitics", "conflict")
+    assert taxonomy.map_coded("icews", None, "Make statement") == ("geopolitics", "diplomacy")
     assert taxonomy.map_coded("gta", "Tariff", "US raises tariffs on steel") == ("trade_policy", "tariffs")
     assert taxonomy.map_coded("gta", "Export ban", "China bans exports of gallium") == ("trade_policy", "export_controls")
+    assert taxonomy.map_coded("gta", "Mystery measure", "Something") == ("trade_policy", "quotas")
     assert taxonomy.map_coded("gsdb", None, "") == ("trade_policy", "sanctions")
+    assert taxonomy.map_coded("ucdp", None, None) == ("geopolitics", "conflict")
 
 
 def test_rule_score_hits_subtopics():
@@ -3420,14 +3425,27 @@ def test_rule_score_hits_subtopics():
     assert s2 > 0.3 and hits2.get("rates_decision", 0) >= 1
     s3, hits3 = rules.score("The team won the championship after a thrilling final", lex)
     assert s3 == 0.0 and hits3 == {}
+    s4, hits4 = rules.score("A friend of mine voted toward the warehouse district", lex)
+    assert hits4 == {}   # ascii terms match whole words only
+
+
+def test_rule_score_prefix_terms():
+    lex = rules.compile_lexicon()
+    _, hits = rules.score("The EU imposed sanctions on Russian oil; tariffs take effect", lex)
+    assert hits["sanctions"] == 1 and hits["tariffs"] == 1
 
 
 def test_rules_run_scores_pending(store):
     t = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
-    io.write_table("articles", [{"article_id": "a1", "source_id": "guardian", "url": "u", "title": "OPEC+ agrees to output cut", "lead": None, "body": "Oil rose.", "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r1"}])
-    assert rules.run() == 1
+    art = {"source_id": "guardian", "url": "u", "lead": None, "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r1"}
+    io.write_table("articles", [dict(art, article_id="a1", title="OPEC+ agrees to output cut", body="Oil rose."),
+                                dict(art, article_id="a1", title="OPEC+ agrees to output cut", body="Oil rose."),   # repeat row, same article_id
+                                dict(art, article_id="a2", title="Team wins final", body="What a match.")])
+    assert rules.run() == 2
     rows = io.read_table("article_scores", src=io.latest("article_scores", "article_id"))
-    assert rows[0]["stage"] == "rules" and rows[0]["rule_score"] > 0.5 and rows[0]["relevant_score"] == rows[0]["rule_score"]
+    assert sorted(r["stage"] for r in rows) == ["rules", "rules"] and len(rows) == 2
+    a1 = next(r for r in rows if r["article_id"] == "a1")
+    assert a1["rule_score"] > 0.5 and a1["relevant_score"] == a1["rule_score"] and '"opec_quota"' in a1["rule_hits"]
     assert rules.run() == 0
 ```
 (`tests/conftest.py` from Task 11 already provides `store`.)
@@ -3490,6 +3508,26 @@ coded_map:
     "18": [geopolitics, conflict]
     "19": [geopolitics, conflict]
     "20": [geopolitics, conflict]
+  icews_labels:   # ICEWS 'Event Type' labels, matched as lowercase substrings in order
+    protest: [geopolitics, protest]
+    rally: [geopolitics, protest]
+    sanction: [trade_policy, sanctions]
+    embargo: [geopolitics, embargo]
+    fight: [geopolitics, conflict]
+    assault: [geopolitics, conflict]
+    massacre: [geopolitics, conflict]
+    violence: [geopolitics, conflict]
+    military: [geopolitics, conflict]
+    attack: [geopolitics, conflict]
+    abduct: [geopolitics, conflict]
+    arrest: [geopolitics, conflict]
+    execute: [geopolitics, conflict]
+    seize: [geopolitics, conflict]
+    deploy: [geopolitics, conflict]
+    mobilize: [geopolitics, conflict]
+    threaten: [geopolitics, conflict]
+    expel: [geopolitics, diplomacy]
+    default: [geopolitics, diplomacy]
   gta_labels:
     tariff: [trade_policy, tariffs]
     anti-dumping: [trade_policy, anti_dumping]
@@ -3507,56 +3545,59 @@ coded_map:
 - [ ] **Step 4: Write lexicon.yaml (starter, extend during evaluation)**
 
 ```yaml
-opec_quota: [OPEC, 石油输出国组织, 产油国, 减产, 增产, production cut, output cut, output quota, 产量配额]
-supply_disruption: [supply disruption, 供应中断, force majeure, 不可抗力, pipeline explosion, 管道爆炸, outage, 停产, hurricane, 飓风, strike halts, 袭击油田]
-inventories: [inventories, 库存, stockpiles, 储备库存, crude stocks, strategic reserve, 战略储备, SPR release]
-refining_outage: [refinery, 炼厂, refining, crude distillation, 炼油, turnaround]
-lng: [LNG, 液化天然气, liquefied natural gas, gas tanker]
+# Starter lexicon (extend during evaluation). Terms are matched case-insensitively; a term made of
+# ASCII letters/digits matches whole words only ("war" never hits "toward"); a trailing * matches any
+# suffix ("sanction*" hits sanctions, sanctioned); CJK terms match as substrings.
+opec_quota: [OPEC, 石油输出国组织, 产油国, 减产, 增产, production cut*, output cut*, output quota*, 产量配额]
+supply_disruption: [supply disruption*, 供应中断, force majeure, 不可抗力, pipeline explosion*, 管道爆炸, outage*, 停产, hurricane*, 飓风, strike halt*, 袭击油田]
+inventories: [inventor*, 库存, stockpile*, crude stocks, strategic reserve, 战略储备, SPR release*]
+refining_outage: [refin*, 炼厂, 炼油]
+lng: [LNG, 液化天然气, liquefied natural gas, gas tanker*]
 coal: [coal, 煤炭, thermal coal, 动力煤, coking coal, 焦煤]
-power: [electricity, 电力, power generation, 发电量, grid, 电网, blackout, 停电]
-strategic_reserve: [strategic petroleum reserve, 战略石油储备, strategic reserve, 国家储备, reserve release]
-mine_disruption: [mine, 矿山, 铜矿, mine suspended, 矿难, landslide, tailings, 尾矿]
-export_restriction: [export restriction, 出口限制, export licence, 出口许可, export quota, 出口配额]
-smelter_curtailment: [smelter, 冶炼厂, curtailment, 限产, 减产, power rationing, 限电]
+power: [electricity, 电力, power generation, 发电量, grid*, 电网, blackout*, 停电]
+strategic_reserve: [strategic petroleum reserve, 战略石油储备, strategic reserve*, 国家储备, reserve release*]
+mine_disruption: [mining, 矿山, 铜矿, 铁矿, mine suspended, mine collapse*, 矿难, landslide*, tailings, 尾矿]
+export_restriction: [export restriction*, 出口限制, export licence*, 出口许可, export quota*, 出口配额]
+smelter_curtailment: [smelter*, 冶炼厂, curtail*, 限产, 减产, power rationing, 限电]
 china_demand: [China demand, 中国需求, property sector, 房地产, infrastructure spending, 基建, stimulus, 刺激]
 battery_metals: [lithium, 锂, cobalt, 钴, nickel, 镍, battery, 电池]
-weather: [drought, 干旱, flood, 洪水, hurricane, 飓风, frost, 霜冻, heatwave, 热浪, La Niña, El Niño, 厄尔尼诺, 拉尼娜]
-crop_condition: [crop condition, 作物长势, harvest, 收割, planting, 播种, yields, 单产]
-export_ban_quota: [export ban, 出口禁令, export quota, 出口配额, export curbs, 限制出口]
-state_purchases: [state purchases, 收储, reserve purchases, 拍卖, tender, 招标, buying, 采购]
-crop_report: [USDA, 美国农业部, WASDE, crop report, 供需报告, production estimate, 产量预估]
-rates_decision: [interest rate, 利率, rate hike, 加息, rate cut, 降息, 降准, RRR, reserve requirement, Federal Reserve, 美联储, FOMC, ECB, 欧洲央行, BOJ, 日本央行, 人民银行, PBoC, central bank, 央行, policy rate, benchmark rate, LPR]
-inflation_release: [inflation, 通胀, CPI, PPI, consumer prices, 消费者价格, 生产者价格]
-gdp: [GDP, 国内生产总值, economic growth, 经济增长, recession, 衰退]
-stimulus: [stimulus, 刺激, fiscal package, 财政, special bonds, 专项债, infrastructure plan, 基建计划]
+weather: [drought*, 干旱, flood*, 洪水, hurricane*, 飓风, frost, 霜冻, heatwave*, 热浪, La Niña, El Niño, 厄尔尼诺, 拉尼娜]
+crop_condition: [crop condition*, 作物长势, harvest*, 收割, planting, 播种, crop yield*, 单产]
+export_ban_quota: [export ban*, 出口禁令, export quota*, 出口配额, export curb*, 限制出口]
+state_purchases: [state purchases, 收储, reserve purchases, 拍卖, tender*, 招标]
+crop_report: [USDA, 美国农业部, WASDE, crop report*, 供需报告, production estimate*, 产量预估]
+rates_decision: [interest rate*, 利率, rate hike*, 加息, rate cut*, 降息, 降准, RRR, reserve requirement*, Federal Reserve, 美联储, FOMC, ECB, 欧洲央行, BOJ, 日本央行, 人民银行, PBoC, central bank*, 央行, policy rate*, benchmark rate*, LPR]
+inflation_release: [inflation, 通胀, CPI, PPI, consumer price*, 消费者价格, producer price*, 生产者价格]
+gdp: [GDP, 国内生产总值, economic growth, 经济增长, recession*, 衰退]
+stimulus: [stimulus, 刺激, fiscal package*, 财政, special bonds, 专项债, infrastructure plan*, 基建计划]
 credit: [credit growth, 社融, social financing, new loans, 新增贷款, M2, lending, 信贷]
-labor_market: [unemployment, 失业率, nonfarm payrolls, 非农, jobs report, 就业]
-tariffs: [tariff, 关税, duties, 反倾销税, Section 232, Section 301, 301调查, 加征]
-sanctions: [sanction, 制裁, sanctions package, export ban, entity list, 实体清单, SDN, OFAC]
-export_controls: [export control, 出口管制, export ban, 出口禁令, gallium, 镓, germanium, 锗, graphite, 石墨, chip export, 芯片出口]
-anti_dumping: [anti-dumping, 反倾销, anti-subsidy, 反补贴, countervailing duties]
-trade_deal: [trade deal, 贸易协定, free trade agreement, 自贸协定, WTO, 世贸, phase one, 第一阶段]
-quotas: [quota, 配额, tariff-rate quota, 关税配额]
-intervention: [intervene, 干预, currency intervention, 汇市干预, buying yen, selling dollars]
-devaluation: [devalue, 贬值, devaluation, 中间价, fixing, guidance rate, weaken]
-rate_differential: [yield spread, 利差, rate differential, carry, 套息]
-capital_controls: [capital control, 资本管制, capital outflow, 资本外流]
-conflict: [missile, 导弹, invasion, 入侵, airstrike, 空袭, war, 战争, 战事, troops, 军队, attack, 袭击, ceasefire, 停火]
-election: [election, 大选, 选举, vote, 投票, parliament, 议会, election result]
-protest: [protest, 抗议, riot, 骚乱, demonstration, 示威, strike, 罢工]
-diplomacy: [summit, 会晤, talks, 谈判, minister meets, 外交, agreement, 协议, visit, 访问]
-embargo: [embargo, 禁运, blockade, 封锁]
-port_congestion: [port congestion, 港口拥堵, backlog, 滞港, waiting time, 等待时间, berthing]
-canal_blockage: [Suez, 苏伊士, Panama Canal, 巴拿马运河, canal, 运河, blockage, 堵塞, Cape of Good Hope]
-rates: [freight rate, 运价, freight index, SCFI, BDI, Baltic Dry, 波罗的海, container rates, 集装箱运价, spot rate]
-capacity: [shipping capacity, 运力, container ship orders, vessel, 船舶, blank sailing, 停航]
-strikes: [dockworker strike, 码头工人罢工, port strike, 港口罢工, walkout]
-bunker_fuel: [bunker fuel, 燃油附加费, fuel surcharge, IMO 2020]
-sanctions_shipping: [sanctioned tanker, dark fleet, shadow fleet, oil tanker, 油轮, price cap, 价格上限]
+labor_market: [unemployment, 失业率, nonfarm payroll*, 非农, jobs report*, 就业]
+tariffs: [tariff*, 关税, dut*, Section 232, Section 301, 301调查, 加征]
+sanctions: [sanction*, 制裁, entity list, 实体清单, SDN, OFAC]
+export_controls: [export control*, 出口管制, export ban*, 出口禁令, gallium, 镓, germanium, 锗, graphite, 石墨, chip export*, 芯片出口]
+anti_dumping: [anti-dumping, 反倾销, anti-subsidy, 反补贴, countervailing dut*]
+trade_deal: [trade deal*, 贸易协定, free trade agreement*, 自贸协定, WTO, 世贸]
+quotas: [quota*, 配额, 关税配额]
+intervention: [interven*, 干预, currency intervention, 汇市干预, buying yen, selling dollars]
+devaluation: [devalue*, devaluation, 贬值, 中间价, guidance rate, currency weak*]
+rate_differential: [yield spread*, 利差, rate differential, carry trade*]
+capital_controls: [capital control*, 资本管制, capital outflow*, 资本外流]
+conflict: [missile*, 导弹, invasion*, 入侵, airstrike*, 空袭, war, 战争, 战事, troops, 军队, attack*, 袭击, ceasefire, 停火]
+election: [election*, 大选, 选举, referendum*, 公投]
+protest: [protest*, 抗议, riot*, 骚乱, demonstration*, 示威, strike*, 罢工]
+diplomacy: [summit*, 峰会, 会晤, talks, 谈判, negotiation*, 外交, diplomat*, peace talks, 停战谈判]
+embargo: [embargo*, 禁运, blockade*, 封锁]
+port_congestion: [port congestion, 港口拥堵, backlog*, 滞港, waiting time, 等待时间, berthing]
+canal_blockage: [Suez, 苏伊士, Panama Canal, 巴拿马运河, canal*, 运河, blockage, 堵塞, Cape of Good Hope]
+rates: [freight rate*, 运价, freight index, SCFI, BDI, Baltic Dry, 波罗的海, container rate*, 集装箱运价, spot rate*]
+capacity: [shipping capacity, 运力, container ship order*, vessel*, 船舶, blank sailing*, 停航]
+strikes: [dockworker*, 码头工人罢工, port strike*, 港口罢工, walkout*]
+bunker_fuel: [bunker fuel, 燃油附加费, fuel surcharge*, IMO 2020]
+sanctions_shipping: [sanctioned tanker*, dark fleet, shadow fleet, oil tanker*, 油轮, price cap, 价格上限]
 lithium_cobalt: [lithium, 锂, cobalt, 钴]
-rare_earth: [rare earth, 稀土, gallium, 镓, germanium, 锗]
-fertilizers: [fertilizer, 化肥, urea, 尿素, potash, 钾肥]
-sugar: [sugar, 糖, sugarcane, 甘蔗, ethanol]
+rare_earth: [rare earth*, 稀土, gallium, 镓, germanium, 锗]
+fertilizers: [fertilizer*, 化肥, urea, 尿素, potash, 钾肥]
+sugar: [sugar, 糖, sugarcane*, 甘蔗, ethanol]
 cotton: [cotton, 棉花, xinjiang cotton]
 coffee: [coffee, 咖啡, arabica, robusta]
 rubber: [rubber, 橡胶, TSR, latex]
@@ -3566,7 +3607,6 @@ rubber: [rubber, 橡胶, TSR, latex]
 
 `src/news_db/extract/taxonomy.py`:
 ```python
-import re
 from pathlib import Path
 import yaml
 
@@ -3594,17 +3634,20 @@ def all_sub_topics() -> dict[str, str]:
 
 
 def map_coded(scheme: str, code: str | None, label: str | None) -> tuple[str | None, str | None]:
+    """Sector and sub-topic for a coded-event scheme; `code` is the CAMEO code for GDELT, the GTA measure
+    or the ICEWS event-type label."""
     tx = load()
     if scheme in ("gsdb", "ties"):
         return "trade_policy", "sanctions"
     if scheme in ("ucdp", "acled"):
         return "geopolitics", "conflict"
     text = f"{code or ''} {label or ''}".lower()
-    if scheme == "gta":
-        for key, val in tx["coded_map"]["gta_labels"].items():
+    table = {"gta": "gta_labels", "icews": "icews_labels"}.get(scheme)
+    if table:
+        for key, val in tx["coded_map"][table].items():
             if key != "default" and key in text:
                 return tuple(val)
-        return tuple(tx["coded_map"]["gta_labels"]["default"])
+        return tuple(tx["coded_map"][table]["default"])
     prefix = (code or "").strip()[:2]
     return tuple(tx["coded_map"]["gdelt"].get(prefix, ["geopolitics", "diplomacy"]))
 ```
@@ -3614,31 +3657,41 @@ def map_coded(scheme: str, code: str | None, label: str | None) -> tuple[str | N
 import re
 from pathlib import Path
 import yaml
-from news_db.store import io, resource
+from news_db import resource
+from news_db.store import io
 
 LEXICON_PATH = Path(__file__).parent / "lexicon.yaml"
-_THRESHOLD_HITS = 3.0
+THRESHOLD_HITS = 3.0   # this many lexicon hits saturate the score
+
+
+def _term(t: str) -> str:
+    t = t.strip()
+    ascii_word = bool(re.match(r"[A-Za-z0-9]", t)) and bool(re.search(r"[A-Za-z]", t))
+    if t.endswith("*"):
+        body = re.escape(t[:-1]) + r"\w*"
+    else:
+        body = re.escape(t)
+    return rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])" if ascii_word and not t.endswith("*") else (
+        rf"(?<![A-Za-z0-9]){body}" if ascii_word else body)
 
 
 def compile_lexicon(path: Path | None = None) -> dict[str, re.Pattern]:
     raw = yaml.safe_load((path or LEXICON_PATH).read_text(encoding="utf-8"))
-    out = {}
-    for sub_topic, terms in raw.items():
-        alt = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
-        out[sub_topic] = re.compile(alt, re.IGNORECASE)
-    return out
+    return {st: re.compile("|".join(_term(t) for t in sorted(terms, key=len, reverse=True)), re.IGNORECASE) for st, terms in raw.items()}
 
 
 def score(text: str, lexicon: dict[str, re.Pattern] | None = None) -> tuple[float, dict]:
     lex = lexicon or compile_lexicon()
     hits = {st: len(p.findall(text or "")) for st, p in lex.items()}
     hits = {k: v for k, v in hits.items() if v}
-    return min(1.0, sum(hits.values()) / _THRESHOLD_HITS), hits
+    return min(1.0, sum(hits.values()) / THRESHOLD_HITS), hits
 
 
 def _pending_sql() -> str:
     latest = io.latest("article_scores", "article_id")
-    return f"SELECT a.article_id, a.title, a.lead, a.body FROM articles a LEFT JOIN {latest} s ON s.article_id = a.article_id WHERE s.article_id IS NULL ORDER BY a.article_id"
+    return (f"SELECT a.article_id, any_value(a.title) AS title, any_value(a.lead) AS lead, any_value(a.body) AS body "
+            f"FROM articles a LEFT JOIN {latest} s ON s.article_id = a.article_id "
+            f"WHERE s.article_id IS NULL GROUP BY a.article_id ORDER BY a.article_id")
 
 
 def run(chunk: int = 5000) -> int:
@@ -3665,22 +3718,35 @@ def run(chunk: int = 5000) -> int:
 
 - [ ] **Step 6: Apply the coded map in loaders and bigquery**
 
-In `loaders.py` `gdelt1` change the `_coded(...)` call to include `sector=..., sub_topic=...` by wrapping:
+`from news_db.extract import taxonomy` at the top of `loaders.py` and `bigquery.py`. In `loaders.gdelt1` after the country filter:
 ```python
-            sector, sub = taxonomy.map_coded("gdelt", row[26], None)
-            yield _coded(..., sector=sector, sub_topic=sub, ...)
+            sector, sub = taxonomy.map_coded("gdelt1", row[26], None)
 ```
-(add `from news_db.extract import taxonomy` at the top of `loaders.py`; do the same in `icews` with `taxonomy.map_coded("gdelt", row.get("Event Type"), None)` and in `bigquery.rows_to_coded` with `taxonomy.map_coded("gdelt", r["event_code"], None)`). In `tests/test_bulk.py` add `assert r["sub_topic"] == "conflict"` to `test_gdelt1_loader_filters_countries` (code 190 → conflict).
+and pass `sector=sector, sub_topic=sub` to `_coded`. In `loaders.icews` (ICEWS has CAMEO *labels*, not codes):
+```python
+            sector, sub = taxonomy.map_coded("icews", None, row.get("Event Type"))
+```
+In `loaders.gta` (GTA's own sector column is the affected industry, kept in `raw`):
+```python
+            sector, sub = taxonomy.map_coded("gta", row.get(cols["measure"]), row.get(cols["title"]))
+            ... event_code=row.get(cols["measure"]), event_label=row.get(cols["title"]), sector=sector, sub_topic=sub,
+                raw={"url": row.get(cols["url"]), "gta_sector": row.get(cols["sector"])}
+```
+In `bigquery.rows_to_coded`:
+```python
+        sector, sub = taxonomy.map_coded("gdelt2", r["event_code"], None)
+```
+passed as `sector=sector, sub_topic=sub`. In `tests/test_bulk.py` add `assert r["sector"] == "geopolitics" and r["sub_topic"] == "conflict"` to `test_gdelt1_loader_filters_countries`, and the same assertion to `tests/test_bigquery.py::test_rows_to_coded_maps_cameo_and_counts`.
 
 - [ ] **Step 7: Run tests**
 
-Run: `uv run pytest tests/test_rules.py tests/test_bulk.py tests/test_bigquery.py -v`
-Expected: all passed
+Run: `uv run pytest -q`
+Expected: 45 passed
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/news_db/extract/taxonomy.py src/news_db/extract/taxonomy.yaml src/news_db/extract/lexicon.yaml src/news_db/extract/rules.py src/news_db/ingest/loaders.py src/news_db/ingest/bigquery.py tests/test_rules.py tests/test_bulk.py tests/conftest.py
+git add src/news_db/extract/taxonomy.py src/news_db/extract/taxonomy.yaml src/news_db/extract/lexicon.yaml src/news_db/extract/rules.py src/news_db/ingest/loaders.py src/news_db/ingest/bigquery.py tests/test_rules.py tests/test_bulk.py tests/test_bigquery.py
 git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit -m "feat: taxonomy, lexicon rules and coded-event sector mapping
 
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"

@@ -1,3 +1,4 @@
+from news_db.extract import taxonomy
 from news_db.ingest import loaders
 from news_db.store import io
 
@@ -20,11 +21,12 @@ GROUP BY 1,2,3,4
 
 def rows_to_coded(rows):
     for r in rows:
+        sector, sub = taxonomy.map_coded("gdelt2", r["event_code"], None)
         yield loaders._coded(
             source_event_id="gdelt2:" + io.hid("gdelt2", r["event_date"], r["actor_country"], r["action_country"], r["event_code"]),
             scheme="gdelt2", event_date=r["event_date"].isoformat(), actor_country=loaders.cameo(r["actor_country"] or ""),
             action_country=loaders.cameo(r["action_country"] or ""), event_code=r["event_code"], event_label=None,
-            goldstein=float(r["goldstein"] or 0), tone=float(r["tone"] or 0), mentions=int(r["mentions"] or 0),
+            sector=sector, sub_topic=sub, goldstein=float(r["goldstein"] or 0), tone=float(r["tone"] or 0), mentions=int(r["mentions"] or 0),
             magnitude_value=int(r["n"]), magnitude_unit="events", raw=None)
 
 

@@ -4,6 +4,7 @@ import re
 import zipfile
 from pathlib import Path
 import openpyxl
+from news_db.extract import taxonomy
 from news_db.ingest.http import PoliteClient  # noqa: F401  (kept for monkeypatch in tests)
 
 CAMEO = {"US": "USA", "CH": "CHN", "JA": "JPN", "GM": "DEU", "UK": "GBR", "FR": "FRA", "IT": "ITA", "SP": "ESP",
@@ -59,8 +60,9 @@ def gdelt1(path: Path, source):
             a, b = cameo(row[7]), cameo(row[17])
             if a not in countries and b not in countries:
                 continue
+            sector, sub = taxonomy.map_coded("gdelt1", row[26], None)
             yield _coded(source_event_id=f"gdelt1:{row[0]}", scheme="gdelt1", event_date=_date(row[1]), actor_country=a,
-                         action_country=b, event_code=row[26], event_label=None, goldstein=_f(row[28]),
+                         action_country=b, event_code=row[26], event_label=None, sector=sector, sub_topic=sub, goldstein=_f(row[28]),
                          mentions=int(_f(row[29], 0)), tone=_f(row[32]), raw={"url": row[57]})
 
 
@@ -71,9 +73,10 @@ def icews(path: Path, source):
             a, b = name_iso(row.get("Actor Country", "")), name_iso(row.get("Target Country", ""))
             if a not in countries and b not in countries:
                 continue
+            sector, sub = taxonomy.map_coded("icews", None, row.get("Event Type"))
             yield _coded(source_event_id=f"icews:{row['Event ID']}", scheme="icews", event_date=row["Event Date"],
                          actor_country=a, action_country=b, event_code=row.get("Event Type"), event_label=row.get("Event Text"),
-                         goldstein=_f(row.get("Intensity")), raw={"source": row.get("Story Source")})
+                         sector=sector, sub_topic=sub, goldstein=_f(row.get("Intensity")), raw={"source": row.get("Story Source")})
 
 
 def gta(path: Path, source):
@@ -83,10 +86,11 @@ def gta(path: Path, source):
             d = row.get(cols["date"], "")
             if not d:
                 continue
+            sector, sub = taxonomy.map_coded("gta", row.get(cols["measure"]), row.get(cols["title"]))
             yield _coded(source_event_id=f"gta:{row.get(cols['id'])}", scheme="gta", event_date=d,
                          actor_country=name_iso(row.get(cols["implementer"], "")), action_country=name_iso(row.get(cols["affected"], "")),
-                         event_code=row.get(cols["measure"]), event_label=row.get(cols["title"]), sector=row.get(cols["sector"]),
-                         sub_topic="trade_policy", raw={"url": row.get(cols["url"])})
+                         event_code=row.get(cols["measure"]), event_label=row.get(cols["title"]), sector=sector,
+                         sub_topic=sub, raw={"url": row.get(cols["url"]), "gta_sector": row.get(cols["sector"])})
 
 
 def ucdp(path: Path, source):

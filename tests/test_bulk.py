@@ -34,6 +34,7 @@ def test_gdelt1_loader_filters_countries(tmp_path):
     assert r["actor_country"] == "CHN" and r["action_country"] == "USA" and r["event_code"] == "190"
     assert r["event_date"] == "1996-03-05"          # ISO string; io.write_table converts to datetime
     assert r["scheme"] == "gdelt1" and r["goldstein"] == -10.0 and r["tone"] == -2.5
+    assert r["sector"] == "geopolitics" and r["sub_topic"] == "conflict"
 
 
 def test_wide_to_long_xlsx(tmp_path):

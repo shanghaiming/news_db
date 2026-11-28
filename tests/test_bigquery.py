@@ -22,6 +22,7 @@ def test_rows_to_coded_maps_cameo_and_counts():
     assert r["scheme"] == "gdelt2" and r["actor_country"] == "CHN" and r["action_country"] == "USA"
     assert r["event_date"] == "2015-03-01" and r["mentions"] == 120 and r["magnitude_value"] == 7 and r["magnitude_unit"] == "events"
     assert r["source_event_id"].startswith("gdelt2:")
+    assert r["sector"] == "geopolitics" and r["sub_topic"] == "conflict"
 
 
 def test_fetch_streams_chunks(monkeypatch):
