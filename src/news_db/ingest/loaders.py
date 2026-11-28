@@ -54,8 +54,8 @@ def _coded(**kw) -> dict:
 def gdelt1(path: Path, source):
     countries = set(source.params["countries"])
     with _open_text(path) as f:
-        for row in csv.reader(f):
-            if len(row) < 58:
+        for row in csv.reader(f, delimiter="\t"):
+            if len(row) < 57:   # yearly/monthly archives carry 57 columns; the 15-min files add SOURCEURL as 58
                 continue
             a, b = cameo(row[7]), cameo(row[17])
             if a not in countries and b not in countries:
@@ -63,7 +63,7 @@ def gdelt1(path: Path, source):
             sector, sub = taxonomy.map_coded("gdelt1", row[26], None)
             yield _coded(source_event_id=f"gdelt1:{row[0]}", scheme="gdelt1", event_date=_date(row[1]), actor_country=a,
                          action_country=b, event_code=row[26], event_label=None, sector=sector, sub_topic=sub, goldstein=_f(row[28]),
-                         mentions=int(_f(row[29], 0)), tone=_f(row[32]), raw={"url": row[57]})
+                         mentions=int(_f(row[29], 0)), tone=_f(row[32]), raw={"url": row[57] if len(row) > 57 else None})
 
 
 def icews(path: Path, source):

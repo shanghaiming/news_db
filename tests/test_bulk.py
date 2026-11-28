@@ -58,7 +58,7 @@ def test_gdelt1_loader_filters_countries(tmp_path):
     other = list(row); other[7], other[17] = "AF", "PK"
     p = tmp_path / "y.zip"
     with zipfile.ZipFile(p, "w") as z:
-        z.writestr("y.csv", "\n".join(",".join(r) for r in [row, other]))
+        z.writestr("y.csv", "\n".join("\t".join(r) for r in [row, other]))
     rows = list(loaders.gdelt1(p, _src()))
     assert len(rows) == 1
     r = rows[0]
@@ -86,7 +86,7 @@ def test_fetch_writes_rows(tmp_path, monkeypatch):
     z = tmp_path / "1996.zip"
     with zipfile.ZipFile(z, "w") as zz:
         row = ["1"] * 58; row[1], row[7] = "19960101", "CH"
-        zz.writestr("1996.csv", ",".join(row))
+        zz.writestr("1996.csv", "\t".join(row))
     monkeypatch.setattr(bulk_file, "RAW_DL", tmp_path / "dl")
     def fake_download(self, url, dest):
         dest.parent.mkdir(parents=True, exist_ok=True)
