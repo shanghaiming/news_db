@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build `news_db`: a local Parquet + DuckDB database of 1996–2026 CN/US/JP/EU news, coded events, official texts and market series, with a rules → embedding → local-4B → Haiku extraction pipeline and weekly/monthly feature tables.
+**Goal:** Build `news_db`: a local Parquet + DuckDB database of 1996–2026 CN/US/JP/EU news, coded events, official texts and market series, with a rules → embedding → local-4B → GLM-5.3-Flash extraction pipeline (the API stage runs through the user's Claude Code CLI on the GLM Coding Plan) and weekly/monthly feature tables.
 
 **Architecture:** One Python package with seven modules (`sources`, `ingest`, `extract`, `store`, `features`, `update`, `validate`). Transports write raw rows to partitioned Parquet; extraction stages append to side tables keyed by `article_id`; DuckDB views expose latest state. Everything streams in bounded chunks under a hard memory budget because the machine is shared.
 
-**Tech Stack:** Python 3.12 (uv), pyarrow, duckdb, httpx, trafilatura, selectolax, warcio, pyyaml, langdetect, openpyxl, python-dateutil, sentence-transformers + torch (BGE-M3), transformers + bitsandbytes (Qwen3-4B 4-bit), anthropic (Haiku 4.5 Batch), google-cloud-bigquery (GDELT 2.0), pytest.
+**Tech Stack:** Python 3.12 (uv), pyarrow, duckdb, httpx, trafilatura, selectolax, warcio, pyyaml, langdetect, openpyxl, python-dateutil, sentence-transformers + torch (BGE-M3), transformers + bitsandbytes (Qwen3-4B 4-bit), the `claude` CLI in headless mode (`claude -p`, GLM-5.3-Flash on the user's GLM Coding Plan — no model API key in this project), google-cloud-bigquery (GDELT 2.0), pytest.
 
 **Spec:** `docs/superpowers/specs/2026-11-27-news-db-design.md`
 
@@ -19,6 +19,7 @@
 - HTTP: `User-Agent = config.USER_AGENT`, ≤ 2 req/s per host unless the registry sets `rate`, respect `robots.txt`, honor per-source `daily_quota`.
 - GDELT 2.0 is aggregated in BigQuery to day × actor × target × CAMEO code; never store 15-minute rows.
 - Local LLM stage runs only when ≥ 3.5 GB VRAM is free; otherwise it raises `ResourceError` and is retried later (never falls back to loading the model in RAM).
+- Fine extraction never calls a model API from Python and no key lives in the project: it runs the user's `claude` CLI headless (`claude -p --safe-mode --model glm-5.3-flash --tools ""`, prompt on stdin), which spends the GLM Coding Plan quota. Quota errors (`429 … Limit Exhausted`) stop the stage and leave the remaining groups queued for the next run — never retry them in a loop.
 - Tests are offline: inline fixtures and `httpx.MockTransport`; anything hitting the network is marked `@pytest.mark.skipif(not os.environ.get("NEWS_DB_NET"))`.
 - Commits: conventional prefix (`feat:`/`test:`/`docs:`), message ends with `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`. Commit with `git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit ...` (no global git config on this machine).
 - Do not commit `data/` (gitignored). Do not write API keys to disk outside `.env` (gitignored).
@@ -50,7 +51,7 @@ src/news_db/
   extract/rules.py       # lexicon scoring → article_scores
   extract/embed.py       # BGE-M3 → similarity → article_scores
   extract/coarse.py      # Qwen3-4B 4-bit → coarse table
-  extract/fine.py        # Haiku Batch → events_extracted
+  extract/fine.py        # Claude Code headless worker (GLM-5.3-Flash) → events_extracted
   extract/taxonomy.yaml
   extract/lexicon.yaml
   extract/prompts/fine_system.md
@@ -72,7 +73,7 @@ scripts/backfill_all.sh  # ordered long-running backfill, one job at a time
 - Test: `tests/test_resource.py`
 
 **Interfaces:**
-- Produces: `config.Paths` constants (`ROOT, DATA, RAW, ARTICLES, OFFICIAL, EVENTS_CODED, EVENTS_EXTRACTED, SERIES, RAW_DL, RUNS, CACHE, DUCK_FILE`), `config.DUCK_MEMORY: str`, `config.DUCK_THREADS: int`, `config.MIN_FREE_RAM_GB: float`, `config.MIN_FREE_VRAM_GB: float`, `config.USER_AGENT: str`, `config.RATE_LIMIT: float`, `config.EMBED_MODEL`, `config.COARSE_MODEL`, `config.FINE_MODEL`, `config.EXTRACTOR_VERSION`, `config.PROMPT_VERSION`; `resource.free_ram_gb() -> float`, `resource.free_vram_gb() -> float`, `resource.check(need_ram_gb=0.0, need_vram_gb=0.0) -> None`, `resource.ResourceError`, `resource.duck_connect() -> duckdb.DuckDBPyConnection`, `resource.apply_nice()`; `cli.main(argv=None) -> int`.
+- Produces: `config.Paths` constants (`ROOT, DATA, RAW, ARTICLES, OFFICIAL, EVENTS_CODED, EVENTS_EXTRACTED, SERIES, RAW_DL, RUNS, CACHE, DUCK_FILE`), `config.DUCK_MEMORY: str`, `config.DUCK_THREADS: int`, `config.MIN_FREE_RAM_GB: float`, `config.MIN_FREE_VRAM_GB: float`, `config.USER_AGENT: str`, `config.RATE_LIMIT: float`, `config.EMBED_MODEL`, `config.COARSE_MODEL`, `config.FINE_MODEL`, `config.FINE_GROUP: int`, `config.FINE_WORKERS: int`, `config.CLAUDE_BIN: str`, `config.EXTRACTOR_VERSION`, `config.PROMPT_VERSION`; `resource.free_ram_gb() -> float`, `resource.free_vram_gb() -> float`, `resource.check(need_ram_gb=0.0, need_vram_gb=0.0) -> None`, `resource.ResourceError`, `resource.duck_connect() -> duckdb.DuckDBPyConnection`, `resource.apply_nice()`; `cli.main(argv=None) -> int`.
 
 - [ ] **Step 1: Create the project files**
 
@@ -85,7 +86,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "pyarrow>=17", "duckdb>=1.0", "httpx>=0.27", "trafilatura>=1.12", "selectolax>=0.3",
   "warcio>=1.7", "pyyaml>=6", "langdetect>=1.0.9", "openpyxl>=3.1", "python-dateutil>=2.9",
-  "anthropic>=0.40", "numpy>=1.26",
+  "numpy>=1.26",
 ]
 [project.optional-dependencies]
 ml = ["sentence-transformers>=3", "torch>=2.4", "transformers>=4.45", "bitsandbytes>=0.44", "accelerate>=0.33"]
@@ -100,9 +101,8 @@ build-backend = "hatchling.build"
 packages = ["src/news_db"]
 ```
 
-`.env.example`:
+`.env.example` (no model key: the fine stage uses the `claude` CLI, which carries the GLM Coding Plan credentials itself):
 ```
-ANTHROPIC_API_KEY=
 GUARDIAN_API_KEY=
 NYT_API_KEY=
 FRED_API_KEY=
@@ -138,7 +138,10 @@ USER_AGENT = "news_db/0.1 (personal research; contact 1451264383@qq.com)"
 RATE_LIMIT = 2.0
 EMBED_MODEL = "BAAI/bge-m3"
 COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
-FINE_MODEL = "claude-haiku-4-5"
+FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
+FINE_GROUP = int(os.environ.get("NEWS_DB_FINE_GROUP", "25"))
+FINE_WORKERS = int(os.environ.get("NEWS_DB_FINE_WORKERS", "2"))
+CLAUDE_BIN = os.environ.get("NEWS_DB_CLAUDE_BIN", "claude")
 EXTRACTOR_VERSION = "0.1.0"
 PROMPT_VERSION = "p1"
 PARQUET_DIRS = {
@@ -306,6 +309,7 @@ from news_db.store import io, schema
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
     monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
     for k, v in schema.dir_layout(tmp_path / "data").items():
         config.PARQUET_DIRS[k] = v
@@ -402,8 +406,8 @@ DATE_COL = {"raw": "published_at", "articles": "published_at", "article_scores":
 DUCK_TABLES = {
     "watermarks": "CREATE TABLE IF NOT EXISTS watermarks (source_id VARCHAR PRIMARY KEY, last_success_at TIMESTAMP, last_published_at TIMESTAMP, cursor VARCHAR)",
     "ingest_runs": "CREATE TABLE IF NOT EXISTS ingest_runs (run_id VARCHAR, source_id VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP, status VARCHAR, records INTEGER, error VARCHAR)",
-    "batches": "CREATE TABLE IF NOT EXISTS batches (batch_id VARCHAR PRIMARY KEY, n_requests INTEGER, created_at TIMESTAMP, status VARCHAR)",
-    "fine_runs": "CREATE TABLE IF NOT EXISTS fine_runs (custom_id VARCHAR PRIMARY KEY, item_type VARCHAR, item_id VARCHAR, batch_id VARCHAR, status VARCHAR)",
+    "batches": "CREATE TABLE IF NOT EXISTS batches (batch_id VARCHAR PRIMARY KEY, n_requests INTEGER, created_at TIMESTAMP, status VARCHAR, model VARCHAR, prompt_tokens INTEGER, completion_tokens INTEGER, error VARCHAR)",
+    "fine_runs": "CREATE TABLE IF NOT EXISTS fine_runs (custom_id VARCHAR PRIMARY KEY, item_type VARCHAR, item_id VARCHAR, batch_id VARCHAR, status VARCHAR, attempts INTEGER DEFAULT 0)",
 }
 
 
@@ -1761,6 +1765,7 @@ from news_db.ingest import base
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
     monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
     for k, v in schema.dir_layout(tmp_path / "data").items():
         config.PARQUET_DIRS[k] = v
@@ -2883,6 +2888,7 @@ from news_db.extract import normalize
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
     monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
     for k, v in schema.dir_layout(tmp_path / "data").items():
         config.PARQUET_DIRS[k] = v
@@ -3126,6 +3132,7 @@ from news_db.store import schema
 @pytest.fixture
 def store_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setattr(config, "RUNS", tmp_path / "data" / "runs")
     monkeypatch.setattr(config, "DUCK_FILE", tmp_path / "data" / "news_db.duckdb")
     for k, v in schema.dir_layout(tmp_path / "data").items():
         config.PARQUET_DIRS[k] = v
@@ -3746,80 +3753,165 @@ git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit -m "feat: loc
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ```
 
-### Task 15: Fine extraction with Haiku 4.5 Message Batches
+### Task 15: Fine extraction with GLM-5.3-Flash through the Claude Code worker
+
+Fine extraction never calls a model API from Python and no key lives in this project. `fine.submit()` queues the pending items in groups of `config.FINE_GROUP` under `data/runs/fine/<group_id>/items.jsonl`; `fine.run()` launches the user's `claude` CLI headless once per group (`claude -p --safe-mode --model glm-5.3-flash --tools "" --system-prompt …`, prompt on stdin) — the CLI already carries the GLM Coding Plan credentials, so the calls consume plan quota; `fine.collect()` parses the JSON array the worker printed, validates/normalises every event and appends to `events_extracted`. Plan-quota errors (`429 … Limit Exhausted`) stop `run()` and leave the remaining groups queued for the next run.
 
 **Files:**
 - Create: `src/news_db/extract/fine.py`, `src/news_db/extract/prompts/fine_system.md`
 - Test: `tests/test_fine.py`
 
 **Interfaces:**
-- Consumes: `coarse_v` (`is_event AND NOT needs_review`), `articles_v`, `official_docs`, DuckDB tables `batches`, `fine_runs`, `anthropic.Anthropic()`
-- Produces: `fine.SCHEMA: dict` (JSON schema); `fine.system_prompt() -> str`; `fine.user_prompt(item: dict) -> str`; `fine.build_requests(items: list[dict]) -> list[Request]` (`custom_id` = item key); `fine.items_pending() -> list[dict]` (`{key, kind, article_id|doc_id, published_at, title, lead, body}`); `fine.submit(client=None) -> int`; `fine.collect(client=None) -> int`; `fine.parse_result(text: str, item: dict) -> list[dict]` (rows for `events_extracted`).
+- Consumes: `coarse_v` (`is_event AND NOT needs_review`), `articles`, `official_docs`, DuckDB tables `batches` and `fine_runs` (Task 3), `io.hid/upsert_duck/query_duck/write_table/latest/to_utc`, `resource.duck_connect`, `config.RUNS`, `config.FINE_MODEL`, `config.FINE_GROUP`, `config.FINE_WORKERS`, `config.CLAUDE_BIN`
+- Produces: `fine.SCHEMA: dict` (JSON schema of one event, documentation only); `fine.ENUMS: dict[str, set[str]]`; `fine.MAX_ATTEMPTS: int`; `fine._work_dir() -> Path` (`config.RUNS / "fine"`, remapped by the test fixture); `fine.system_prompt() -> str`; `fine.user_prompt(item: dict) -> str`; `fine.group_prompt(items: list[dict]) -> str`; `fine.items_pending() -> list[dict]` (`{key, kind, item_id, published_at, title, lead, body, doc_type}`, `published_at` is a datetime); `fine.parse_results(text: str) -> dict[str, dict]` (`key → {"events": [...], "policy_stance": …}`); `fine.parse_result(data: str | dict, item: dict) -> list[dict]` (rows for `events_extracted`); `fine.submit(limit: int | None = None) -> int` (items queued); `fine.run(max_groups: int | None = None, workers: int | None = None) -> int` (groups processed); `fine.collect(group_id: str | None = None) -> int` (items finished); `fine.QuotaExhausted(RuntimeError)` (`.reset_at: str | None`); `fine.WorkerError(RuntimeError)`; `fine._call_claude(items: list[dict]) -> tuple[str, dict]` (the only function that touches the CLI; tests monkeypatch it).
 
 - [ ] **Step 1: Write the failing test**
 
 `tests/test_fine.py`:
 ```python
 import datetime as dt
-from types import SimpleNamespace as NS
+import json
+import os
 import pytest
 from news_db import config
 from news_db.store import io
 from news_db.extract import fine
 
+T = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
+ART = {"key": "art-1", "kind": "article", "item_id": "1", "published_at": "2024-01-02T00:00:00Z", "title": "OPEC cut", "lead": None, "body": "Oil rose.", "doc_type": None}
+DOC = {"key": "doc-9", "kind": "official", "item_id": "9", "published_at": "2024-03-05T00:00:00Z", "title": "FOMC", "lead": None, "body": "x", "doc_type": "statement"}
+ANSWER = [{"key": "art-1", "events": [{"sector": "energy", "sub_topic": "opec_quota", "event_type": "decision", "actor_country": "SAU", "actor_entity": "OPEC+", "target_country": None, "target_entity": None, "instrument": "crude", "direction": "bullish", "magnitude_value": 1.2, "magnitude_unit": "mb/d", "status": "decided", "effective_date": "2024-02-01", "confidence": 0.9}], "policy_stance": "none"},
+          {"key": "doc-9", "events": [], "policy_stance": "hawkish"}]
 
-def test_build_requests_shape():
-    items = [{"key": "art-1", "kind": "article", "article_id": "1", "doc_id": None, "published_at": "2024-01-02T00:00:00Z", "title": "OPEC cut", "lead": None, "body": "Oil rose."}]
-    reqs = fine.build_requests(items)
-    r = reqs[0]
-    assert r.custom_id == "art-1" and r.params["model"] == config.FINE_MODEL
-    assert r.params["output_config"]["format"]["type"] == "json_schema" and r.params["output_config"]["format"]["schema"] is fine.SCHEMA
-    assert r.params["messages"][0]["content"].startswith("Title: OPEC cut")
+
+def test_prompts():
+    assert fine.user_prompt(ART).startswith("Title: OPEC cut\nDate: 2024-01-02T00:00:00Z")
+    assert "Document type: official (statement)" in fine.user_prompt(DOC)
+    g = fine.group_prompt([ART, DOC])
+    assert json.dumps({"key": "art-1", "text": fine.user_prompt(ART)}, ensure_ascii=False) in g
+    assert "opec_quota" in fine.system_prompt() and "Return ONLY a JSON array" in fine.system_prompt()
+
+
+def test_parse_results_tolerates_fences_and_bad_items():
+    fence = "`" * 3
+    text = fence + "json\n" + json.dumps(ANSWER + [{"key": "art-2"}, "junk"]) + "\n" + fence
+    got = fine.parse_results(text)
+    assert set(got) == {"art-1", "doc-9"}          # objects without an "events" list are dropped
+    assert fine.parse_results("not json") == {}
 
 
 def test_parse_result_builds_event_rows():
-    item = {"key": "art-1", "kind": "article", "article_id": "1", "doc_id": None, "published_at": "2024-01-02T00:00:00Z"}
-    text = '{"events": [{"sector": "energy", "sub_topic": "opec_quota", "event_type": "decision", "actor_country": "SAU", "actor_entity": "OPEC+", "target_country": null, "target_entity": null, "instrument": "crude", "direction": "bullish", "magnitude_value": 1.2, "magnitude_unit": "mb/d", "status": "decided", "effective_date": "2024-02-01", "confidence": 0.9}], "policy_stance": "none"}'
-    rows = fine.parse_result(text, item)
+    rows = fine.parse_result(ANSWER[0], ART)
     assert len(rows) == 1
     r = rows[0]
-    assert r["event_id"].startswith("art-1:") and r["article_id"] == "1" and r["doc_id"] is None
+    assert r["event_id"] == "art-1:0" and r["article_id"] == "1" and r["doc_id"] is None and r["published_at"] == T
     assert r["sector"] == "energy" and r["magnitude_value"] == 1.2 and r["effective_date"] == "2024-02-01" and r["prompt_version"] == config.PROMPT_VERSION
-    doc_item = {"key": "doc-9", "kind": "official", "article_id": None, "doc_id": "9", "published_at": "2024-03-05T00:00:00Z"}
-    rows = fine.parse_result('{"events": [], "policy_stance": "hawkish"}', doc_item)
-    assert rows == [{"event_id": "doc-9:0", "article_id": None, "doc_id": "9", "published_at": "2024-03-05T00:00:00Z", "sector": None, "sub_topic": None, "event_type": None, "actor_country": None, "actor_entity": None, "target_country": None, "target_entity": None, "instrument": None, "direction": None, "magnitude_value": None, "magnitude_unit": None, "status": None, "effective_date": None, "policy_stance": "hawkish", "confidence": None, "extractor_version": config.EXTRACTOR_VERSION, "prompt_version": config.PROMPT_VERSION}]
+    rows = fine.parse_result(ANSWER[1], DOC)
+    assert rows == [{"event_id": "doc-9:0", "article_id": None, "doc_id": "9", "published_at": dt.datetime(2024, 3, 5, tzinfo=dt.timezone.utc), "sector": None, "sub_topic": None, "event_type": None, "actor_country": None, "actor_entity": None, "target_country": None, "target_entity": None, "instrument": None, "direction": None, "magnitude_value": None, "magnitude_unit": None, "status": None, "effective_date": None, "policy_stance": "hawkish", "confidence": None, "extractor_version": config.EXTRACTOR_VERSION, "prompt_version": config.PROMPT_VERSION}]
+    # normalisation: case-folded enum, unknown direction → None, out-of-range confidence → None, numeric string → float
+    bad = {"events": [{"sector": "Energy", "sub_topic": "opec_quota", "event_type": "Decision", "direction": "up", "confidence": 3, "magnitude_value": "1.2", "effective_date": "Feb 1"}], "policy_stance": "Hawkish"}
+    r = fine.parse_result(bad, ART)[0]
+    assert r["sector"] == "energy" and r["event_type"] == "decision" and r["direction"] is None and r["confidence"] is None
+    assert r["magnitude_value"] == 1.2 and r["effective_date"] is None and r["policy_stance"] == "hawkish"
 
 
-def test_submit_and_collect_roundtrip(store_fixture, monkeypatch):
-    t = dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)
-    io.write_table("articles", [{"article_id": "1", "source_id": "g", "url": "u", "title": "OPEC cut", "lead": None, "body": "Oil rose.", "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": "r"}])
-    io.write_table("article_scores", [{"article_id": "1", "rule_score": 0.9, "rule_hits": {}, "sub_topic_emb": "opec_quota", "max_sim": 0.9, "relevant_score": 0.9, "stage": "embedded", "updated_at": t}])
-    io.write_table("coarse", [{"article_id": "1", "is_event": True, "sector": "energy", "sub_topic": "opec_quota", "direction": "bullish", "is_opinion": False, "confidence": 0.9, "needs_review": False, "extractor_version": "0.1.0", "prompt_version": "p1", "created_at": t}])
-    io.write_table("official_docs", [{"doc_id": "9", "source_id": "fed", "agency": "Fed", "country": "USA", "doc_type": "statement", "title": "FOMC statement", "body": "x", "published_at": t, "retrieved_at": t, "url": "u", "scheduled": True, "release_series_id": "fomc_statement", "policy_stance": None, "raw_id": "r"}])
+def _seed():
+    io.write_table("articles", [{"article_id": "1", "source_id": "g", "url": "u", "title": "OPEC cut", "lead": None, "body": "Oil rose.", "keywords": None, "lang": "en", "published_at": T, "retrieved_at": T, "raw_id": "r"}])
+    io.write_table("article_scores", [{"article_id": "1", "rule_score": 0.9, "rule_hits": {}, "sub_topic_emb": "opec_quota", "max_sim": 0.9, "relevant_score": 0.9, "stage": "embedded", "updated_at": T}])
+    io.write_table("coarse", [{"article_id": "1", "is_event": True, "sector": "energy", "sub_topic": "opec_quota", "direction": "bullish", "is_opinion": False, "confidence": 0.9, "needs_review": False, "extractor_version": "0.1.0", "prompt_version": "p1", "created_at": T}])
+    io.write_table("official_docs", [{"doc_id": "9", "source_id": "fed", "agency": "Fed", "country": "USA", "doc_type": "statement", "title": "FOMC statement", "body": "x", "published_at": T, "retrieved_at": T, "url": "u", "scheduled": True, "release_series_id": "fomc_statement", "policy_stance": None, "raw_id": "r"}])
+
+
+def _worker(monkeypatch, answers):
+    calls = []
+    def fake(items):
+        calls.append([it["key"] for it in items])
+        return json.dumps([a for a in answers if a["key"] in {it["key"] for it in items}]), {"prompt_tokens": 100, "completion_tokens": 20}
+    monkeypatch.setattr(fine, "_call_claude", fake)
+    monkeypatch.setattr(fine.shutil, "which", lambda name: "/usr/bin/claude")
+    return calls
+
+
+def test_submit_run_collect_roundtrip(store_fixture, monkeypatch):
+    _seed()
     pending = fine.items_pending()
     assert {p["key"] for p in pending} == {"art-1", "doc-9"}
-    created = {}
-    class FakeBatches:
-        def create(self, requests):
-            b = NS(id=f"batch-{len(created)}", processing_status="in_progress", request_counts=NS(processing=len(requests)))
-            created[b.id] = requests
-            return b
-        def retrieve(self, batch_id):
-            return NS(id=batch_id, processing_status="ended", request_counts=NS(succeeded=len(created[batch_id]), errored=0))
-        def results(self, batch_id):
-            for req in created[batch_id]:
-                text = ('{"events": [{"sector": "energy", "sub_topic": "opec_quota", "event_type": "decision", "actor_country": "SAU", "actor_entity": "OPEC+", "target_country": null, "target_entity": null, "instrument": "crude", "direction": "bullish", "magnitude_value": 1.2, "magnitude_unit": "mb/d", "status": "decided", "effective_date": null, "confidence": 0.9}], "policy_stance": "none"}'
-                        if req.custom_id == "art-1" else '{"events": [], "policy_stance": "hawkish"}')
-                yield NS(custom_id=req.custom_id, result=NS(type="succeeded", message=NS(content=[NS(type="text", text=text)])))
-    client = NS(messages=NS(batches=FakeBatches()))
-    assert fine.submit(client=client) == 2
+    assert fine.submit() == 2 and fine.submit() == 0            # idempotent while queued
+    gid = io.query_duck("batches")[0]["batch_id"]
+    assert (fine._work_dir() / gid / "items.jsonl").exists()
     assert {r["status"] for r in io.query_duck("fine_runs")} == {"pending"}
-    assert fine.submit(client=client) == 0
-    assert fine.collect(client=client) == 2
-    assert {r["status"] for r in io.query_duck("fine_runs")} == {"done"}
+    calls = _worker(monkeypatch, ANSWER)
+    assert fine.run() == 1
+    assert calls == [["art-1", "doc-9"]]
+    assert {r["status"] for r in io.query_duck("fine_runs")} == {"done"}            # run() collects every finished group
+    assert fine.collect() == 0
+    b = io.query_duck("batches")[0]
+    assert b["status"] == "ended" and b["prompt_tokens"] == 100 and b["completion_tokens"] == 20
     ev = io.read_table("events_extracted")
     assert len(ev) == 2 and {e["policy_stance"] for e in ev} == {"none", "hawkish"}
-    assert fine.items_pending() == []
+    assert fine.items_pending() == [] and fine.run() == 0
+
+
+def test_run_stops_on_quota_and_resumes(store_fixture, monkeypatch):
+    _seed()
+    fine.submit()
+    def exhausted(items):
+        raise fine.QuotaExhausted("2026-11-29 16:34:09")
+    monkeypatch.setattr(fine, "_call_claude", exhausted)
+    monkeypatch.setattr(fine.shutil, "which", lambda name: "/usr/bin/claude")
+    assert fine.run() == 0
+    assert {r["status"] for r in io.query_duck("fine_runs")} == {"pending"}          # a quota stop is not an attempt
+    assert io.query_duck("batches")[0]["status"] == "submitted"
+    _worker(monkeypatch, ANSWER[:1])                                                 # worker answers only art-1
+    assert fine.run() == 1
+    st = {r["custom_id"]: r for r in io.query_duck("fine_runs")}
+    assert st["art-1"]["status"] == "done" and st["doc-9"]["status"] == "pending" and st["doc-9"]["attempts"] == 1
+    assert io.query_duck("batches")[0]["status"] == "submitted"                      # group stays open for doc-9
+    _worker(monkeypatch, ANSWER)
+    assert fine.run() == 1
+    assert {r["status"] for r in io.query_duck("fine_runs")} == {"done"} and io.query_duck("batches")[0]["status"] == "ended"
+
+
+def test_errored_after_max_attempts(store_fixture, monkeypatch):
+    _seed()
+    fine.submit()
+    monkeypatch.setattr(fine, "_call_claude", lambda items: ("", {}))              # empty answer
+    monkeypatch.setattr(fine.shutil, "which", lambda name: "/usr/bin/claude")
+    for _ in range(fine.MAX_ATTEMPTS):
+        fine.run(); fine.collect()
+    assert {r["status"] for r in io.query_duck("fine_runs")} == {"errored"}
+    assert fine.submit() == 0 and fine.run() == 0                                   # terminal: not re-queued, not re-run
+
+
+def test_call_claude_command(monkeypatch):
+    seen = {}
+    class P:
+        stdout = json.dumps({"type": "result", "is_error": False, "result": "[]", "usage": {"input_tokens": 5, "output_tokens": 1}}) + "\n"
+        stderr = ""
+    def fake_run(cmd, **kw):
+        seen.update(cmd=cmd, **kw)
+        return P()
+    monkeypatch.setattr(fine.subprocess, "run", fake_run)
+    text, usage = fine._call_claude([ART])
+    assert text == "[]" and usage["prompt_tokens"] == 5
+    assert seen["cmd"][1:5] == ["-p", "--safe-mode", "--model", config.FINE_MODEL] and "--tools" in seen["cmd"]
+    assert "CLAUDECODE" not in seen["env"] and json.loads(seen["input"].splitlines()[-1])["key"] == "art-1"
+
+
+def test_call_claude_raises_quota(monkeypatch):
+    class P:
+        stdout = json.dumps({"type": "result", "is_error": True, "api_error_status": 429, "result": "API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:34:09]"})
+        stderr = ""
+    monkeypatch.setattr(fine.subprocess, "run", lambda cmd, **kw: P())
+    with pytest.raises(fine.QuotaExhausted) as e:
+        fine._call_claude([ART])
+    assert e.value.reset_at == "2026-11-29 16:34:09"
+
+
+@pytest.mark.skipif(not os.environ.get("NEWS_DB_NET"), reason="spends Coding Plan quota")
+def test_call_claude_live():
+    text, usage = fine._call_claude([ART])
+    assert set(fine.parse_results(text)) == {"art-1"} and usage["prompt_tokens"] > 0
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -3833,8 +3925,10 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.extract.fine'
 ```
 You extract structured market events from news articles and official documents for a commodity and macro model covering China, the United States, Japan and Europe (1996–2026).
 
-Return ONLY a JSON object matching the provided schema:
-- "events": at most 3 concrete events. Each event has:
+You receive a list of items, each with a "key" and a "text" (title, date, lead, body). Return ONLY a JSON array with exactly one object per item, in the same order, each of the form
+{"key": "<key>", "events": [...], "policy_stance": "..."}.
+
+"events": at most 3 concrete events. Each event has:
   - sector, sub_topic: taken from the taxonomy below (null only if nothing fits).
   - event_type: announcement | decision | data_release | disruption | rumor | analysis.
   - actor_country, target_country: ISO-3166 alpha-3 codes (e.g. CHN, USA, JPN, DEU, EUU) or null.
@@ -3844,9 +3938,9 @@ Return ONLY a JSON object matching the provided schema:
   - magnitude_value, magnitude_unit: the number and unit exactly as stated (e.g. 25 and "%", 1.2 and "mb/d", 500 and "USD bn") or null.
   - status: announced | decided | implemented | rumor | retracted.
   - effective_date: YYYY-MM-DD or null. confidence: 0–1.
-- "policy_stance": for central-bank, finance-ministry or regulatory documents: hawkish | dovish | easing | tightening | restrictive | expansive | neutral; otherwise "none".
+"policy_stance": for central-bank, finance-ministry or regulatory documents: hawkish | dovish | easing | tightening | restrictive | expansive | neutral; "none" for everything else.
 
-Rules: never invent numbers; if the text gives no magnitude, use null. Treat the article's publication date as the event date unless an effective date is stated. Output valid JSON only, no prose.
+Rules: never invent numbers; if the text gives no magnitude, use null. Treat the item's date as the event date unless an effective date is stated. An item with no market event gets "events": []. Output valid JSON only, no prose, no code fences.
 
 Taxonomy (sector → sub_topics) is appended below.
 ```
@@ -3854,42 +3948,65 @@ Taxonomy (sector → sub_topics) is appended below.
 - [ ] **Step 4: Implement fine.py**
 
 ```python
+import datetime as dt
 import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
-import anthropic
 import yaml
-from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
-from anthropic.types.messages.batch_create_params import Request
 from news_db import config
 from news_db.extract import taxonomy
 from news_db.store import io, resource
 
-CHUNK = 5000
+log = logging.getLogger("news_db.extract.fine")
+
 MAX_BODY_WORDS = 300
+MAX_ATTEMPTS = 3
+WORKER_TIMEOUT = 1200
 SYSTEM_PATH = Path(__file__).parent / "prompts" / "fine_system.md"
 
+ENUMS = {
+    "event_type": {"announcement", "decision", "data_release", "disruption", "rumor", "analysis"},
+    "direction": {"bullish", "bearish", "tightening", "easing", "restrictive", "expansive", "neutral"},
+    "status": {"announced", "decided", "implemented", "rumor", "retracted"},
+    "policy_stance": {"hawkish", "dovish", "easing", "tightening", "restrictive", "expansive", "neutral", "none"},
+}
+EVENT_KEYS = ["sector", "sub_topic", "event_type", "actor_country", "actor_entity", "target_country", "target_entity", "instrument",
+              "direction", "magnitude_value", "magnitude_unit", "status", "effective_date", "confidence"]
 SCHEMA = {
     "type": "object",
     "properties": {
+        "key": {"type": "string"},
         "events": {"type": "array", "maxItems": 3, "items": {
             "type": "object",
             "properties": {
                 "sector": {"type": ["string", "null"]}, "sub_topic": {"type": ["string", "null"]},
-                "event_type": {"type": "string", "enum": ["announcement", "decision", "data_release", "disruption", "rumor", "analysis"]},
+                "event_type": {"type": "string", "enum": sorted(ENUMS["event_type"])},
                 "actor_country": {"type": ["string", "null"]}, "actor_entity": {"type": ["string", "null"]},
                 "target_country": {"type": ["string", "null"]}, "target_entity": {"type": ["string", "null"]},
                 "instrument": {"type": ["string", "null"]},
-                "direction": {"type": "string", "enum": ["bullish", "bearish", "tightening", "easing", "restrictive", "expansive", "neutral"]},
+                "direction": {"type": "string", "enum": sorted(ENUMS["direction"])},
                 "magnitude_value": {"type": ["number", "null"]}, "magnitude_unit": {"type": ["string", "null"]},
-                "status": {"type": "string", "enum": ["announced", "decided", "implemented", "rumor", "retracted"]},
+                "status": {"type": "string", "enum": sorted(ENUMS["status"])},
                 "effective_date": {"type": ["string", "null"]}, "confidence": {"type": "number"}},
-            "required": ["sector", "sub_topic", "event_type", "actor_country", "actor_entity", "target_country", "target_entity",
-                         "instrument", "direction", "magnitude_value", "magnitude_unit", "status", "effective_date", "confidence"],
-            "additionalProperties": False}},
-        "policy_stance": {"type": "string", "enum": ["hawkish", "dovish", "easing", "tightening", "restrictive", "expansive", "neutral", "none"]}},
-    "required": ["events", "policy_stance"],
-    "additionalProperties": False,
+            "required": EVENT_KEYS, "additionalProperties": False}},
+        "policy_stance": {"type": "string", "enum": sorted(ENUMS["policy_stance"])}},
+    "required": ["key", "events", "policy_stance"], "additionalProperties": False,
 }
+
+
+class WorkerError(RuntimeError):
+    pass
+
+
+class QuotaExhausted(RuntimeError):
+    def __init__(self, reset_at: str | None):
+        super().__init__(f"plan quota exhausted, resets at {reset_at or 'unknown time'}")
+        self.reset_at = reset_at
 
 
 def system_prompt() -> str:
@@ -3905,33 +4022,114 @@ def user_prompt(item: dict) -> str:
     return "\n".join(parts)
 
 
-def build_requests(items: list[dict]) -> list[Request]:
-    system = system_prompt()
-    return [Request(custom_id=it["key"], params=MessageCreateParamsNonStreaming(
-        model=config.FINE_MODEL, max_tokens=700, system=system, messages=[{"role": "user", "content": user_prompt(it)}],
-        output_config={"format": {"type": "json_schema", "schema": SCHEMA}})) for it in items]
+def group_prompt(items: list[dict]) -> str:
+    lines = [json.dumps({"key": it["key"], "text": it["prompt"]}, ensure_ascii=False) for it in items]
+    return ('Extract the events for every item below. Return ONLY a JSON array with exactly one object per item, in the same order, '
+            'each of the form {"key": "<key>", "events": [...], "policy_stance": "..."} as the system prompt defines.\n\nItems:\n'
+            + "\n".join(lines))
+```
+
+```python
+def _enum_ok(name: str, value) -> bool:
+    return isinstance(value, str) and value.strip().lower() in ENUMS[name]
 
 
-_PENDING_ARTICLES = """SELECT 'art-' || a.article_id AS key, 'article' AS kind, a.article_id, CAST(NULL AS VARCHAR) AS doc_id, a.title, a.lead, a.body,
+def _clean(e: dict) -> dict:
+    out = {}
+    for k in EVENT_KEYS:
+        v = e.get(k)
+        if k in ENUMS:
+            v = v.strip().lower() if _enum_ok(k, v) else None
+        elif k in ("sector", "sub_topic"):
+            v = v.strip().lower() if isinstance(v, str) else None
+        elif k == "confidence":
+            try:
+                v = float(v) if 0 <= float(v) <= 1 else None
+            except (TypeError, ValueError):
+                v = None
+        elif k == "magnitude_value":
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = None
+        elif k == "effective_date":
+            v = v if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) else None
+        elif v is None or isinstance(v, (dict, list)):
+            v = None
+        elif not isinstance(v, str):
+            v = str(v)[:200]
+        elif len(v) > 200:
+            v = v[:200]
+        out[k] = v
+    return out
+
+
+def _dt(value) -> dt.datetime:
+    if isinstance(value, dt.datetime):
+        return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+_FENCE = "`" * 3
+
+
+def parse_results(text: str) -> dict[str, dict]:
+    s = re.sub(r"^" + _FENCE + r"[a-z]*\s*|\s*" + _FENCE + r"$", "", text.strip()).strip()
+    start, end = s.find("["), s.rfind("]")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        arr = json.loads(s[start:end + 1])
+    except json.JSONDecodeError:
+        return {}
+    return {str(o["key"]): o for o in arr if isinstance(o, dict) and o.get("key") and isinstance(o.get("events"), list)} if isinstance(arr, list) else {}
+
+
+def parse_result(data: str | dict, item: dict) -> list[dict]:
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except json.JSONDecodeError:
+            return []
+    events = [e for e in (data.get("events") or []) if isinstance(e, dict)][:3]
+    if not events and item["kind"] != "official":
+        return []
+    base = {"article_id": item["item_id"] if item["kind"] == "article" else None,
+            "doc_id": item["item_id"] if item["kind"] == "official" else None,
+            "published_at": _dt(item["published_at"]),
+            "policy_stance": data.get("policy_stance").strip().lower() if _enum_ok("policy_stance", data.get("policy_stance")) else None,
+            "extractor_version": config.EXTRACTOR_VERSION, "prompt_version": config.PROMPT_VERSION}
+    rows = [{"event_id": f"{item['key']}:{i}", **_clean(e), **base} for i, e in enumerate(events if item["kind"] == "article" else events[:1])]
+    if item["kind"] == "official":
+        rows.append({"event_id": f"{item['key']}:policy" if events else f"{item['key']}:0", **{k: None for k in EVENT_KEYS}, **base})
+    return rows
+```
+For an official document with no events the single row has `event_id "doc-9:0"`; with events the rows are `doc-x:0` (event) plus `doc-x:policy` (stance row). Articles with zero events produce no rows but their `fine_runs` row is `done`, so they are never queued again.
+
+```python
+_PENDING_ARTICLES = """SELECT 'art-' || a.article_id AS key, 'article' AS kind, a.article_id AS item_id, a.title, a.lead, a.body,
                                   a.published_at, CAST(NULL AS VARCHAR) AS doc_type
                            FROM ({scores}) s
                            JOIN articles a ON a.article_id = s.article_id
                            JOIN coarse_v c ON c.article_id = a.article_id
                            LEFT JOIN (SELECT DISTINCT article_id FROM events_extracted) e ON e.article_id = a.article_id
-                           WHERE s.relevant_score >= 0.5 AND c.is_event AND NOT c.needs_review AND e.article_id IS NULL"""
+                           LEFT JOIN fine_runs r ON r.custom_id = 'art-' || a.article_id
+                           WHERE s.relevant_score >= 0.5 AND c.is_event AND NOT c.needs_review AND a.published_at IS NOT NULL
+                             AND e.article_id IS NULL AND r.custom_id IS NULL"""
 
-_PENDING_DOCS = """SELECT 'doc-' || d.doc_id AS key, 'official' AS kind, CAST(NULL AS VARCHAR) AS article_id, d.doc_id, d.title,
+_PENDING_DOCS = """SELECT 'doc-' || d.doc_id AS key, 'official' AS kind, d.doc_id AS item_id, d.title,
                           CAST(NULL AS VARCHAR) AS lead, d.body, d.published_at, d.doc_type
                    FROM official_docs d
                    LEFT JOIN (SELECT DISTINCT doc_id FROM events_extracted WHERE doc_id IS NOT NULL) e ON e.doc_id = d.doc_id
-                   WHERE d.policy_stance IS NULL AND e.doc_id IS NULL"""
+                   LEFT JOIN fine_runs r ON r.custom_id = 'doc-' || d.doc_id
+                   WHERE d.published_at IS NOT NULL AND e.doc_id IS NULL AND r.custom_id IS NULL"""
 
 
 def _pending_sql() -> str:
     return _PENDING_ARTICLES.format(scores=io.latest("article_scores", "article_id")) + " UNION ALL " + _PENDING_DOCS + " ORDER BY published_at, key"
 
 
-def _iter_pending(page: int = CHUNK):
+def _iter_pending(page: int = 500):
     con = resource.duck_connect()
     try:
         cur = con.execute(_pending_sql())
@@ -3947,104 +4145,199 @@ def _iter_pending(page: int = CHUNK):
 
 def items_pending() -> list[dict]:
     return [r for page in _iter_pending() for r in page]
-```
-
-```python
-_EVENT_KEYS = ["sector", "sub_topic", "event_type", "actor_country", "actor_entity", "target_country", "target_entity", "instrument",
-               "direction", "magnitude_value", "magnitude_unit", "status", "effective_date", "confidence"]
 
 
-def parse_result(text: str, item: dict) -> list[dict]:
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return []
-    events = data.get("events") or []
-    if not events and item["kind"] != "official":
-        return []
-    base = {"article_id": item["article_id"], "doc_id": item["doc_id"], "published_at": item["published_at"],
-            "policy_stance": data.get("policy_stance"),
-            "extractor_version": config.EXTRACTOR_VERSION, "prompt_version": config.PROMPT_VERSION}
-    rows = []
-    for i, e in enumerate(events if item["kind"] == "article" else events[:1]):
-        rows.append({"event_id": f"{item['key']}:{i}", **{k: e.get(k) for k in _EVENT_KEYS}, **base})
-    if item["kind"] == "official":
-        rows.append({"event_id": f"{item['key']}:0" if not events else f"{item['key']}:policy", **{k: None for k in _EVENT_KEYS},
-                     "article_id": item["article_id"], "doc_id": item["doc_id"], "published_at": item["published_at"],
-                     "policy_stance": data.get("policy_stance"), "extractor_version": config.EXTRACTOR_VERSION, "prompt_version": config.PROMPT_VERSION})
-    return rows
-```
-For an official document the expected single row (test) has `event_id == "doc-9:0"` when there are no events, with all event fields None and `policy_stance="hawkish"`. The loop above produces no event rows for `events == []`, then the official branch appends the policy row with id `doc-9:0` ✓. When an official doc has events, rows are `doc-x:0..` for events plus `doc-x:policy` for the stance row.
-
-```python
-def _client(client):
-    return client or anthropic.Anthropic()
+def _work_dir() -> Path:
+    return config.RUNS / "fine"
 
 
-def submit(client=None) -> int:
-    client = _client(client)
-    n = 0
+def _line(item: dict) -> str:
+    row = {"key": item["key"], "kind": item["kind"], "item_id": item["item_id"], "published_at": _dt(item["published_at"]).isoformat(), "prompt": user_prompt(item)}
+    return json.dumps(row, ensure_ascii=False)
+
+
+def _group_items(gid: str) -> list[dict]:
+    with (_work_dir() / gid / "items.jsonl").open(encoding="utf-8") as f:
+        return [{"title": None, "lead": None, "body": None, **r} for r in map(json.loads, f)]
+
+
+def _drop_stuck() -> int:
+    stuck = [r for r in io.query_duck("fine_runs", "status = 'pending'") if not (_work_dir() / r["batch_id"] / "items.jsonl").exists()]
+    if stuck:
+        con = resource.duck_connect()
+        try:
+            con.execute("BEGIN")
+            for r in stuck:
+                con.execute("DELETE FROM fine_runs WHERE custom_id = ?", [r["custom_id"]])
+                con.execute("DELETE FROM batches WHERE batch_id = ?", [r["batch_id"]])
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+        finally:
+            con.close()
+    return len(stuck)
+
+
+def submit(limit: int | None = None) -> int:
+    _drop_stuck()
+    groups, n = [], 0
     for page in _iter_pending():
-        for i in range(0, len(page), CHUNK):
-            items = page[i:i + CHUNK]
-            batch = client.messages.batches.create(requests=build_requests(items))
-            now = io.now_utc()
-            io.upsert_duck("batches", [{"batch_id": batch.id, "n_requests": len(items), "created_at": now, "status": "submitted"}], pk="batch_id")
-            io.upsert_duck("fine_runs", [{"custom_id": it["key"], "item_type": it["kind"], "item_id": it["article_id"] or it["doc_id"],
-                                          "batch_id": batch.id, "status": "pending"} for it in items], pk="custom_id")
-            n += len(items)
+        for i in range(0, len(page), config.FINE_GROUP):
+            chunk = page[i:i + config.FINE_GROUP]
+            gid = io.hid("fine", *[it["key"] for it in chunk])
+            gdir = _work_dir() / gid
+            gdir.mkdir(parents=True, exist_ok=True)
+            (gdir / "items.jsonl").write_text("".join(_line(it) + "\n" for it in chunk), encoding="utf-8")
+            groups.append((gid, [(it["key"], it["kind"], it["item_id"]) for it in chunk]))
+            n += len(chunk)
+            if limit is not None and n >= limit:
+                break
+        if limit is not None and n >= limit:
+            break
+    now = io.now_utc()
+    for gid, chunk in groups:
+        io.upsert_duck("batches", [{"batch_id": gid, "n_requests": len(chunk), "created_at": now, "status": "submitted", "model": config.FINE_MODEL,
+                                    "prompt_tokens": None, "completion_tokens": None, "error": None}], pk="batch_id")
+        io.upsert_duck("fine_runs", [{"custom_id": k, "item_type": kind, "item_id": iid, "batch_id": gid, "status": "pending", "attempts": 0} for k, kind, iid in chunk], pk="custom_id")
     return n
+```
+Group files are written while the DuckDB read cursor is open; the DuckDB rows are written afterwards so no read cursor overlaps a write transaction. `_line` does not store `title/lead/body` in the group file (the prompt already carries them) and `_group_items` re-creates those keys so `parse_result` sees the same item shape.
 
-
-def collect(client=None) -> int:
-    client = _client(client)
-    runs = {r["custom_id"]: r for r in io.query_duck("fine_runs", "status = 'pending'")}
-    n = 0
-    for b in io.query_duck("batches", "status <> 'ended'"):
-        batch = client.messages.batches.retrieve(b["batch_id"])
-        if batch.processing_status != "ended":
-            continue
-        rows = []
-        for res in client.messages.batches.results(b["batch_id"]):
-            run = runs.get(res.custom_id)
-            if run is None:
-                continue
-            if res.result.type != "succeeded":
-                io.upsert_duck("fine_runs", [{**run, "status": "errored"}], pk="custom_id")
-                continue
-            text = next((blk.text for blk in res.result.message.content if blk.type == "text"), "")
-            item = {"key": res.custom_id, "kind": run["item_type"], "article_id": run["item_id"] if run["item_type"] == "article" else None,
-                    "doc_id": run["item_id"] if run["item_type"] == "official" else None,
-                    "published_at": _published_at(run["item_type"], run["item_id"])}
-            rows.extend(parse_result(text, item))
-            io.upsert_duck("fine_runs", [{**run, "status": "done"}], pk="custom_id")
-            n += 1
-        if rows:
-            io.write_table("events_extracted", rows)
-        io.upsert_duck("batches", [{**b, "status": "ended"}], pk="batch_id")
-    return n
-
-
-def _published_at(kind: str, item_id: str):
+```python
+def _open_groups() -> dict[str, set[str]]:
     con = resource.duck_connect()
     try:
-        table, col = ("articles", "article_id") if kind == "article" else ("official_docs", "doc_id")
-        return con.execute(f"SELECT published_at FROM {table} WHERE {col} = ?", [item_id]).fetchone()[0]
+        rows = con.execute("SELECT r.batch_id, r.custom_id FROM fine_runs r JOIN batches b USING (batch_id) "
+                           "WHERE r.status = 'pending' AND b.status = 'submitted' ORDER BY b.created_at, b.batch_id").fetchall()
     finally:
         con.close()
+    out: dict[str, set[str]] = {}
+    for gid, key in rows:
+        out.setdefault(gid, set()).add(key)
+    return out
+
+
+def _result_json(stdout: str) -> dict:
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(d, dict) and d.get("type") == "result":
+                return d
+    return {}
+
+
+def _call_claude(items: list[dict]) -> tuple[str, dict]:
+    cmd = [config.CLAUDE_BIN, "-p", "--safe-mode", "--model", config.FINE_MODEL, "--output-format", "json",
+           "--no-session-persistence", "--tools", "", "--system-prompt", system_prompt()]
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION")}
+    proc = subprocess.run(cmd, input=group_prompt(items), capture_output=True, text=True, timeout=WORKER_TIMEOUT, env=env, cwd=str(config.ROOT))
+    out = _result_json(proc.stdout)
+    if not out:
+        raise WorkerError(f"no result object (exit {proc.returncode}): {proc.stderr[-300:]!r}")
+    if out.get("is_error"):
+        msg = f"{out.get('result', '')} {proc.stderr[-300:]}"
+        if out.get("api_error_status") == 429 or "Limit Exhausted" in msg or "insufficient" in msg.lower():
+            m = re.search(r"reset at ([\d\-: ]+)", msg)
+            raise QuotaExhausted(m.group(1).strip() if m else None)
+        raise WorkerError(msg.strip()[:500])
+    u = out.get("usage") or {}
+    return str(out.get("result") or ""), {"prompt_tokens": u.get("input_tokens"), "completion_tokens": u.get("output_tokens")}
+
+
+def _process_group(gid: str, keys: set[str]) -> None:
+    items = [it for it in _group_items(gid) if it["key"] in keys]
+    path = _work_dir() / gid / "result.json"
+    try:
+        text, usage = _call_claude(items)
+    except QuotaExhausted as e:
+        path.write_text(json.dumps({"error": str(e), "quota": True}), encoding="utf-8")
+        raise
+    except Exception as e:  # timeout, CLI error, unparsable output: counts as one attempt for the group's items
+        path.write_text(json.dumps({"error": f"{type(e).__name__}: {e}"[:500]}), encoding="utf-8")
+        raise
+    path.write_text(json.dumps({"text": text, "usage": usage}), encoding="utf-8")
+
+
+def run(max_groups: int | None = None, workers: int | None = None) -> int:
+    if shutil.which(config.CLAUDE_BIN) is None:
+        log.warning("%s CLI not found on PATH; fine extraction not run", config.CLAUDE_BIN)
+        return 0
+    open_groups = _open_groups()
+    todo = list(open_groups)[:max_groups] if max_groups is not None else list(open_groups)
+    done, stop = 0, False
+    with ThreadPoolExecutor(max_workers=max(1, workers or config.FINE_WORKERS)) as ex:
+        futures = {ex.submit(_process_group, g, open_groups[g]): g for g in todo}
+        for fut in as_completed(futures):
+            gid = futures[fut]
+            try:
+                fut.result()
+                done += 1
+            except QuotaExhausted as e:
+                log.warning("stopping: %s; remaining groups stay queued for the next run", e)
+                stop = True
+            except CancelledError:
+                continue
+            except Exception:
+                log.exception("group %s failed; its items stay pending", gid)
+            collect(gid)
+            if stop:
+                for f in futures:
+                    f.cancel()
+    return done
+
+
+def collect(group_id: str | None = None) -> int:
+    n = 0
+    where = "status = 'submitted'" + (f" AND batch_id = '{group_id}'" if group_id else "")
+    for b in io.query_duck("batches", where):
+        rpath = _work_dir() / b["batch_id"] / "result.json"
+        if not rpath.exists():
+            continue
+        res = json.loads(rpath.read_text(encoding="utf-8"))
+        answers = parse_results(res.get("text", ""))
+        items = {it["key"]: it for it in _group_items(b["batch_id"])}
+        runs = io.query_duck("fine_runs", f"status = 'pending' AND batch_id = '{b['batch_id']}'")
+        rows, updates = [], []
+        for r in runs:
+            a = answers.get(r["custom_id"])
+            if a is not None:
+                rows.extend(parse_result(a, items[r["custom_id"]]))
+                updates.append({**r, "status": "done"})
+            elif not res.get("quota"):
+                attempts = (r.get("attempts") or 0) + 1
+                updates.append({**r, "attempts": attempts, "status": "errored" if attempts >= MAX_ATTEMPTS else "pending"})
+        if rows:
+            io.write_table("events_extracted", rows)
+        if updates:
+            io.upsert_duck("fine_runs", updates, pk="custom_id")
+        usage = res.get("usage") or {}
+        still_open = len(runs) > len(updates) or any(u["status"] == "pending" for u in updates)
+        io.upsert_duck("batches", [{**b, "status": "submitted" if still_open else "ended",
+                                    "prompt_tokens": (b.get("prompt_tokens") or 0) + (usage.get("prompt_tokens") or 0),
+                                    "completion_tokens": (b.get("completion_tokens") or 0) + (usage.get("completion_tokens") or 0),
+                                    "error": res.get("error")}], pk="batch_id")
+        rpath.replace(_work_dir() / b["batch_id"] / "last_result.json")
+        n += sum(u["status"] == "done" for u in updates)
+    return n
 ```
-`_published_at` runs one tiny indexed-ish query per item only at collection time (network-bound stage), which is acceptable; if it shows up in profiles, batch it by collecting the batch's ids first.
 
 - [ ] **Step 5: Run tests**
 
 Run: `uv run pytest tests/test_fine.py -v`
-Expected: 3 passed
+Expected: 8 passed, 1 skipped (`test_call_claude_live`).
+
+Optional live check (one `claude -p` call on the Coding Plan): `NEWS_DB_NET=1 uv run pytest tests/test_fine.py -k live -v`. If it reports `QuotaExhausted`, the plan quota is spent for the current window — note the reset time and skip; the stage is designed to be re-run later.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add src/news_db/extract/fine.py src/news_db/extract/prompts/fine_system.md tests/test_fine.py
-git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit -m "feat: haiku batch fine extraction with structured outputs
+git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit -m "feat: fine extraction via Claude Code headless worker (GLM-5.3-Flash)
 
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ```
@@ -4240,8 +4533,8 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Test: `tests/test_update.py`
 
 **Interfaces:**
-- Consumes: `registry.load_registry`, `ingest.base.run_source`, `extract.normalize.run`, `extract.rules.run`, `extract.embed.run`, `extract.coarse.run`, `extract.fine.submit/collect`, `features.aggregate.build`
-- Produces: `runner.select_sources(mode: str) -> list[str]`; `runner.update(mode: str, since: str | None = None, until: str | None = None, skip_extract: bool = False) -> dict` (`{"sources": [...run results...], "normalize": ..., "rules": n, "embed": n|"skipped", "coarse": n|"skipped", "fine_submitted": n, "fine_collected": n, "features": ...}`); `runner.cron_lines(root: Path) -> str`.
+- Consumes: `registry.load_registry`, `ingest.base.run_source`, `extract.normalize.run`, `extract.rules.run`, `extract.embed.run`, `extract.coarse.run`, `extract.fine.submit/run/collect`, `features.aggregate.build`, `config.CLAUDE_BIN`
+- Produces: `runner.select_sources(mode: str) -> list[str]`; `runner.update(mode: str, since: str | None = None, until: str | None = None, skip_extract: bool = False) -> dict` (`{"sources": [...run results...], "normalize": ..., "rules": n, "embed": n|"skipped", "coarse": n|"skipped", "fine_submitted": n, "fine_groups": n, "fine_collected": n, "features": ...}` — the three `fine_*` keys are `"skipped"` when the `claude` CLI is not on PATH); `runner.cron_lines(root: Path) -> str`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -4262,7 +4555,7 @@ def test_select_sources():
 
 def test_update_runs_pipeline_in_order(store_fixture, monkeypatch):
     calls = []
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(runner.shutil, "which", lambda name: "/usr/bin/claude")
     def _boom(**kw):
         raise resource.ResourceError("vram")
     monkeypatch.setattr(base, "run_source", lambda sid, since=None, until=None: calls.append(f"ingest:{sid}") or {"status": "success", "records": 1})
@@ -4270,13 +4563,29 @@ def test_update_runs_pipeline_in_order(store_fixture, monkeypatch):
     monkeypatch.setattr(runner.rules, "run", lambda **kw: calls.append("rules") or 1)
     monkeypatch.setattr(runner.embed, "run", _boom)
     monkeypatch.setattr(runner.coarse, "run", lambda **kw: calls.append("coarse") or 1)
-    monkeypatch.setattr(runner.fine, "submit", lambda client=None: calls.append("submit") or 0)
-    monkeypatch.setattr(runner.fine, "collect", lambda client=None: calls.append("collect") or 0)
+    monkeypatch.setattr(runner.fine, "submit", lambda **kw: calls.append("submit") or 0)
+    monkeypatch.setattr(runner.fine, "run", lambda **kw: calls.append("run") or 0)
+    monkeypatch.setattr(runner.fine, "collect", lambda **kw: calls.append("collect") or 0)
     monkeypatch.setattr(runner.aggregate, "build", lambda freq, since=None, until=None: calls.append(f"features:{freq}") or {"events": 1, "series": 1})
     monkeypatch.setattr(runner, "select_sources", lambda mode: ["guardian"])
     out = runner.update("weekly")
-    assert calls == ["ingest:guardian", "normalize", "rules", "coarse", "submit", "collect", "features:weekly"]
-    assert out["embed"] == "skipped" and out["fine_submitted"] == 0
+    assert calls == ["ingest:guardian", "normalize", "rules", "coarse", "submit", "run", "collect", "features:weekly"]
+    assert out["embed"] == "skipped" and out["fine_submitted"] == 0 and out["fine_groups"] == 0 and out["fine_collected"] == 0
+
+
+def test_update_skips_fine_without_claude_cli(store_fixture, monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner.shutil, "which", lambda name: None)
+    monkeypatch.setattr(base, "run_source", lambda sid, since=None, until=None: {"status": "success", "records": 0})
+    monkeypatch.setattr(runner.normalize, "run", lambda **kw: {"articles": 0})
+    monkeypatch.setattr(runner.rules, "run", lambda **kw: 0)
+    monkeypatch.setattr(runner.embed, "run", lambda **kw: 0)
+    monkeypatch.setattr(runner.coarse, "run", lambda **kw: 0)
+    monkeypatch.setattr(runner.fine, "submit", lambda **kw: calls.append("submit") or 0)
+    monkeypatch.setattr(runner.aggregate, "build", lambda freq, since=None, until=None: {"events": 0, "series": 0})
+    monkeypatch.setattr(runner, "select_sources", lambda mode: [])
+    out = runner.update("weekly")
+    assert calls == [] and out["fine_submitted"] == out["fine_groups"] == out["fine_collected"] == "skipped"
 
 
 def test_cron_lines():
@@ -4295,9 +4604,9 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.update'`
 
 ```python
 import logging
-import os
+import shutil
 from pathlib import Path
-from news_db import registry, resource
+from news_db import config, registry, resource
 from news_db.ingest import base
 from news_db.extract import coarse, embed, fine, normalize, rules
 from news_db.features import aggregate
@@ -4339,9 +4648,13 @@ def update(mode: str, since: str | None = None, until: str | None = None, skip_e
         _stage("rules", rules.run, out)
         _stage("embed", embed.run, out)
         _stage("coarse", coarse.run, out)
-        if os.environ.get("ANTHROPIC_API_KEY"):
+        if shutil.which(config.CLAUDE_BIN):
             _stage("fine_submitted", fine.submit, out)
+            _stage("fine_groups", fine.run, out)
             _stage("fine_collected", fine.collect, out)
+        else:
+            log.warning("fine extraction skipped: %s CLI not found on PATH", config.CLAUDE_BIN)
+            out["fine_submitted"] = out["fine_groups"] = out["fine_collected"] = "skipped"
     _stage("features", aggregate.build, out, freq="weekly" if mode == "weekly" else "monthly")
     if mode == "monthly":
         aggregate.build_release_calendar()
@@ -4366,7 +4679,7 @@ In `cli.py` add inside `build_parser()` before `return p`:
     up.add_argument("--skip-extract", action="store_true")
     up.set_defaults(func=_update)
     ex = sub.add_parser("extract", help="run one extraction stage")
-    ex.add_argument("--stage", required=True, choices=["normalize", "rules", "embed", "coarse", "fine-submit", "fine-collect"])
+    ex.add_argument("--stage", required=True, choices=["normalize", "rules", "embed", "coarse", "fine-submit", "fine-run", "fine-collect", "fine"])
     ex.set_defaults(func=_extract)
     fe = sub.add_parser("features", help="rebuild feature tables")
     fe.add_argument("--freq", default="monthly", choices=["weekly", "monthly"])
@@ -4391,7 +4704,8 @@ def _extract(args) -> int:
     from news_db.extract import coarse, embed, fine, normalize, rules
     stage = args.stage
     fn = {"normalize": normalize.run, "rules": rules.run, "embed": embed.run, "coarse": coarse.run,
-          "fine-submit": fine.submit, "fine-collect": fine.collect}[stage]
+          "fine-submit": fine.submit, "fine-run": fine.run, "fine-collect": fine.collect,
+          "fine": lambda: print("submitted", fine.submit()) or print("groups", fine.run()) or fine.collect()}[stage]
     print(fn())
     return 0
 
@@ -4413,7 +4727,7 @@ Add `from pathlib import Path` to the imports at the top of `cli.py`.
 - [ ] **Step 5: Run tests**
 
 Run: `uv run pytest tests/test_update.py -v`
-Expected: 3 passed
+Expected: 4 passed
 
 - [ ] **Step 6: Commit**
 
@@ -4582,6 +4896,8 @@ def report() -> dict:
                 "relevant_ratio": q("SELECT COALESCE(AVG(relevant_score >= 0.5), 0) FROM articles_v"),
                 "langs": dict(con.execute("SELECT lang, count(*) FROM articles GROUP BY 1 ORDER BY 2 DESC LIMIT 10").fetchall()),
                 "batches": q("SELECT count(*) FROM batches"), "fine_pending": q("SELECT count(*) FROM fine_runs WHERE status = 'pending'"),
+                "fine_errored": q("SELECT count(*) FROM fine_runs WHERE status = 'errored'"),
+                "fine_prompt_tokens": q("SELECT COALESCE(SUM(prompt_tokens), 0) FROM batches"), "fine_completion_tokens": q("SELECT COALESCE(SUM(completion_tokens), 0) FROM batches"),
                 "failed_runs": q("SELECT count(*) FROM ingest_runs WHERE status = 'failed'"),
                 "free_ram_gb": round(resource.free_ram_gb(), 1), "free_vram_gb": round(resource.free_vram_gb(), 1)}
     finally:
@@ -4877,7 +5193,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 
 - [ ] **Step 1: Initialise and configure keys**
 
-Run: `cp .env.example .env && $EDITOR .env` — fill `GUARDIAN_API_KEY`, `NYT_API_KEY`, `FRED_API_KEY`, `ANTHROPIC_API_KEY` (register at api.guardian.com, developer.nytimes.com, fred.stlouisfed.org, console.anthropic.com). Then `set -a; . ./.env; set +a && uv sync --extra ml --extra gcp --extra dev && uv run news_db init`.
+Run: `cp .env.example .env && $EDITOR .env` — fill `GUARDIAN_API_KEY`, `NYT_API_KEY`, `FRED_API_KEY` (free registration at api.guardian.com, developer.nytimes.com, fred.stlouisfed.org; sources whose key is missing are skipped with a warning). No model key: the fine stage runs the already-configured `claude` CLI (`claude --version` must print ≥ 2.1). Then `set -a; . ./.env; set +a && uv sync --extra ml --extra gcp --extra dev && uv run news_db init`.
 Expected: `data/` populated with the nine table directories and `news_db.duckdb`.
 
 - [ ] **Step 2: Ingest three small windows**
@@ -4898,8 +5214,8 @@ Expected: normalize prints `{'articles': N≥1, 'official_docs': N≥1, 'duplica
 
 - [ ] **Step 4: Fine extraction on a small batch**
 
-Run: `uv run news_db extract --stage fine-submit` — then, after the batch ends (check `uv run python -c "import anthropic; c=anthropic.Anthropic(); print([ (b.id, b.processing_status) for b in c.messages.batches.list(limit=5)])"`), `uv run news_db extract --stage fine-collect`.
-Expected: submit returns ≤ 500 items (one month of panel), collect returns the same count, and `uv run python -c "from news_db.store import io; print(io.read_table('events_extracted')[:3])"` shows rows with `sector`, `direction`, `magnitude_value` populated and `policy_stance` on Fed docs. Cost for this batch is well under $5.
+Run: `uv run news_db extract --stage fine` (submits, runs the `claude -p` worker over the groups with 2 in flight, collects).
+Expected: prints `submitted N` with N ≤ 500 (one month of panel), `groups ceil(N/25)` and a final count equal to N; each group takes roughly 1–2 minutes on GLM-5.3-Flash, so the whole step is 10–40 minutes. If the log says `stopping: plan quota exhausted, resets at …` the final count is smaller — re-run `uv run news_db extract --stage fine-run` after that time (it resumes the queued groups). Then `uv run python -c "from news_db.store import io; print(io.read_table('events_extracted')[:3])"` shows rows with `sector`, `direction`, `magnitude_value` populated and `policy_stance` on Fed docs; `uv run news_db report` shows `fine_prompt_tokens` / `fine_completion_tokens` for the plan spend.
 
 - [ ] **Step 5: Features, validation, report**
 
@@ -4967,9 +5283,10 @@ step norm-4 extract --stage normalize; step rules-4 extract --stage rules
 # 6. GPU stages (one at a time; each refuses to start with < 3.5 GB free VRAM and < 6 GB free RAM)
 step embed extract --stage embed
 step coarse extract --stage coarse
-# 7. Haiku batches (submit in chunks of 5,000; collect next day)
+# 7. Fine extraction on the GLM Coding Plan via the claude CLI (stops itself when the plan quota is spent; just re-run)
 step fine-submit extract --stage fine-submit
-echo "batches submitted $(date); run 'uv run news_db extract --stage fine-collect' after 24h, then:"
+step fine-run extract --stage fine-run
+echo "fine extraction pass $(date); if 'fine_pending' in 'uv run news_db report' is > 0, re-run 'uv run news_db extract --stage fine-run' after the quota reset, then:"
 step feat-1 features --freq monthly; step feat-w features --freq weekly
 step validate validate; step report report
 echo "DONE $(date)"
@@ -4981,9 +5298,9 @@ Run: `chmod +x scripts/backfill_all.sh && nohup bash scripts/backfill_all.sh > d
 Monitor daily with `tail -n 40 data/runs/backfill.log`, `ls data/runs/logs | xargs -I{} sh -c 'echo {}; tail -n 2 data/runs/logs/{}'`, `free -g`, `nvidia-smi`.
 Abort criteria: available RAM below 3 GB for more than 10 minutes (kill the current `uv run` process; the script moves on and the watermark lets you re-run the step), or `FAILED` lines in the log — inspect `data/runs/logs/<name>.log`, fix, and re-run just that `step` line.
 
-- [ ] **Step 3: Collect fine batches and finish**
+- [ ] **Step 3: Finish fine extraction and build the feature tables**
 
-Run (24 hours after `fine-submit`): `uv run news_db extract --stage fine-collect && uv run news_db features --freq monthly && uv run news_db features --freq weekly && uv run news_db validate | head -80 && uv run news_db report`
+Run (as soon as `fine-run` has passed once; repeat the first command after every quota reset until `report` shows `fine_pending: 0`): `uv run news_db extract --stage fine-run && uv run news_db extract --stage fine-collect && uv run news_db features --freq monthly && uv run news_db features --freq weekly && uv run news_db validate | head -80 && uv run news_db report`
 Expected: known events all `ok: true`; `pit.violations` 0; `report()` shows `events_coded` in the tens of millions, `articles` in the millions, `relevant_ratio` between 0.03 and 0.15, `free_ram_gb` ≥ 6 after the run.
 
 - [ ] **Step 4: Commit the runbook**
@@ -5011,9 +5328,9 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 | §7.1 five-step pipeline | 11, 12, 13, 14, 15 |
 | §7.2 event schema | 2 (`events_extracted` table), 15 (`SCHEMA`, `parse_result`) |
 | §7.3 taxonomy | 12 (`taxonomy.yaml`, `map_coded`) |
-| §7.4 languages | 15 (Haiku reads source language; lexicon multilingual in 12) |
+| §7.4 languages | 15 (worker model reads source language; lexicon multilingual in 12) |
 | §7.5 evaluation | 19 |
-| §7.6 cost | 15 (Batch API, 5,000-request chunks) |
+| §7.6 cost | 15 (GLM Coding Plan quota via the `claude` CLI, ~1k tokens per item, no API bill; quota stops are resumable) |
 | §8 update & cron | 17 |
 | §8.4 features | 16 |
 | §9 validation | 18 |

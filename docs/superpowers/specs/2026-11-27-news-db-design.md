@@ -15,7 +15,7 @@
 3. **官方发布日历与政策文本**：中国各部委、Fed、ECB、BOJ 等的统计发布、公告、会议纪要、发布会
 4. **市场与宏观序列**：商品价格、运价指数、汇率、宏观数据
 
-所有数据源免费（允许免费注册的 API key）；本地 GPU 做 embedding 与粗分类；Anthropic Haiku 4.5 Batch API 做细抽取。
+所有数据源免费（允许免费注册的 API key）；本地 GPU 做 embedding 与粗分类；细抽取用 GLM-5.3-Flash，走用户已有的 GLM Coding Plan（包月额度）——由管线以无头方式调用本机已配置好的 `claude` CLI 完成，项目内不保存任何模型 API key，也不走按量计费接口。
 
 ## 2. 约束与决策记录
 
@@ -25,12 +25,12 @@
 | 模型频率 | 周/月频；数据库存日度，按周/月聚合成特征表 |
 | 商品范围 | 能源、金属矿产、农产品、软商品与新能源金属；运价与汇率在范围内 |
 | 路线 | 混合分层：结构化事件骨架 + 小而连续的叙事面板 |
-| 抽取层 | 规则 + BGE-M3 embedding 过滤 → 本地 Qwen3-4B 粗分类 → Haiku 4.5 细抽取（Batch API） |
+| 抽取层 | 规则 + BGE-M3 embedding 过滤 → 本地 Qwen3-4B 粗分类 → GLM-5.3-Flash 细抽取（Coding Plan 额度，经 `claude -p` 无头 worker，每组 25 篇） |
 | 更新节奏 | 周增量 + 月增量，cron 驱动 |
 | 硬件 | RTX 3050 6 GB（约 4 GB 可用）、16 核 CPU、29 GB 内存、270 GB 可用磁盘 |
 | 运行环境 | Python 3.12（uv 管理）、Parquet + DuckDB、无数据库服务 |
 | 预计体量 | 落盘 25–40 GB；CC-NEWS 流式处理瞬时占用 ≤ 60 GB |
-| 预计 API 成本 | 回填一次性约 $230–470；月增量 $2–5 |
+| 预计模型成本 | 0 元 API 账单：细抽取走 GLM Coding Plan 额度，30 万篇回填约 2.9 亿 token（Pro 档一周额度的 10–15%）；月增量几百篇可忽略 |
 
 ## 3. 非目标
 
@@ -51,7 +51,7 @@
 |---|---|---|
 | `sources/` | 源注册表 `registry.yaml`：id、层级、区域、语言、传输方式、起始日期、更新节奏、许可备注；是所有下游的单一真相 | 无 |
 | `ingest/` | 五种传输实现：`bulk_file`、`api`、`site_archive`、`ccnews`、`wayback`（可选） | `sources/`、`store/` |
-| `extract/` | 归一化、规则打标、embedding 过滤、本地粗分类、Haiku 细抽取 | `store/` |
+| `extract/` | 归一化、规则打标、embedding 过滤、本地粗分类、细抽取（`claude -p` worker → GLM-5.3-Flash） | `store/` |
 | `store/` | 表定义、Parquet 读写、DuckDB 视图 | 无 |
 | `features/` | 周/月聚合器，产出特征表 | `store/` |
 | `update/` | 水位线、增量运行器、运行记录、cron 入口 | `ingest/`、`extract/`、`features/` |
@@ -96,7 +96,7 @@ news_db/
 | `news_db extract --stage normalize\|rules\|embed\|coarse\|fine [--since D]` | 单独跑某一步抽取 |
 | `news_db features --freq weekly\|monthly` | 重建特征表 |
 | `news_db validate` | 跑全部检查，输出报告 |
-| `news_db report` | 去重率、语言分布、相关比例、API 用量统计 |
+| `news_db report` | 去重率、语言分布、相关比例、细抽取进度与 Coding Plan token 用量 |
 
 ### 4.4 数据流
 
@@ -111,7 +111,7 @@ extract.normalize  → articles / official_docs
 extract.rules      → rule_hits
 extract.embed      → relevant_score
 extract.coarse     → 粗标签（本地 4B）
-extract.fine       → events_extracted（Haiku Batch）
+extract.fine       → events_extracted（claude -p worker → GLM-5.3-Flash，Coding Plan 额度）
    │
    ▼
 features.aggregate → features_weekly.parquet / features_monthly.parquet
@@ -311,7 +311,7 @@ Reuters、AP 不做支柱源；CC-NEWS 中按域名顺带收录，不单独回�
 | 2 规则打标 | `lexicon.yaml`：EN/ZH/JA 约 300–500 个词/短语，命中板块与事件词 | `articles` → `rule_hits` | — |
 | 3 embedding 过滤 | BGE-M3 向量与各子主题原型（每子主题 30–50 条示例句的均值）算余弦相似度；`relevant_score = max(规则归一分, 最高余弦相似度)`，`≥ 0.5` 进入下一步（阈值在标注集上校准） | 本地 GPU，约 300 篇/秒 | 约 5–10% |
 | 4 本地粗分类 | Qwen3-4B-Instruct（GGUF Q4_K_M，llama.cpp），严格 JSON 输出 `is_event, sector, sub_topic, direction, is_opinion`；JSON 解析失败或 `confidence < 0.6` 标 `needs_review`，不进入细抽取 | 本地 GPU，约 1–2k 篇/小时 | 约 3–5% |
-| 5 细抽取 | Haiku 4.5（`claude-haiku-4-5`）Batch API，严格 JSON schema，输出 7.2 全部字段 | 约 800 输入 + 150 输出 token/篇 | — |
+| 5 细抽取 | GLM-5.3-Flash（`glm-5.3-flash`）：`fine.submit` 把待抽取项按 25 篇一组写成工单（`data/runs/fine/<组id>/items.jsonl`）；`fine.run` 对每组启动一次无头 `claude -p --safe-mode --model glm-5.3-flash --tools ""`（系统提示 = `fine_system.md` + 分类表，工单走 stdin），输出 JSON 数组；`fine.collect` 校验/归一化后写表。组是工作队列：额度用尽（`429 Limit Exhausted`）即停，下次 `fine-run` 续跑；单条最多 3 次尝试后标 `errored` | 约 900 输入 + 150 输出 token/篇（系统提示摊到 25 篇）；2 组并行，每组 1–2 分钟 | — |
 
 第 3 步规则分和 embedding 分都低的记录直接归档为 `filtered`，不进 LLM。细抽取输入 = 标题 + 首段 + 正文前 300 词。所有进入细抽取的都走 API，不做"本地优先 + API 兜底"。
 
@@ -354,7 +354,7 @@ Reuters、AP 不做支柱源；CC-NEWS 中按域名顺带收录，不单独回�
 
 ### 7.4 语言
 
-不预翻译。Haiku 直接读 ZH / JA / DE / ES 原文；枚举字段输出英文代码，实体名保留原文并附英文。
+不预翻译。GLM-5.3-Flash 直接读 ZH / JA / DE / ES 原文；枚举字段输出英文代码，实体名保留原文并附英文。
 
 ### 7.5 评估与验收
 
@@ -362,9 +362,7 @@ Reuters、AP 不做支柱源；CC-NEWS 中按域名顺带收录，不单独回�
 - 阈值：板块 F1 ≥ 0.85；子主题 F1 ≥ 0.75；事件类型 F1 ≥ 0.70；方向准确率 ≥ 0.80；`policy_stance` 准确率 ≥ 0.80
 - 不达标则改词典 / 原型 / 提示词，每轮记录 `prompt_version`，按版本可回滚重跑
 
-### 7.6 成本
-
-30 万篇细抽取约 $470，Batch 接口约 $230；月增量 $2–5。相关子集若压到 10 万篇，按比例下降。
+细抽取不产生 API 账单：GLM-5.3-Flash 走 Coding Plan 的积分额度（5 小时窗口 + 周上限）。每篇约 0.9k 输入 + 0.15k 输出 token，30 万篇回填合计约 2.9 亿 token；按智谱公布的套餐参考用量，这相当于 Pro 档一周 Flash 额度（约 17–35 亿 token）的 10–15%，或 Lite 档（约 1.5–3 亿 token/周）一周左右的满额。周增量几百篇，占用可忽略。真正的约束是窗口额度：额度用尽时 `fine.run` 自动停下、工单保留，下个窗口续跑。`report` 里的 `fine_prompt_tokens / fine_completion_tokens` 记录实际用量。
 
 ## 8. 更新与运行
 
@@ -404,14 +402,14 @@ Reuters、AP 不做支柱源；CC-NEWS 中按域名顺带收录，不单独回�
 | 已知事件命中 | 2008-09-15 雷曼、2011-03-11 东日本地震、2014-11-27 OPEC 不减产、2015-08-11 汇改、2018-03-22 关税、2020-01-20 疫情、2021-03-23 苏伊士、2022-02-24 俄乌：每条在 `events_coded ∪ events_extracted` 中 ±7 天有记录 |
 | 连续性 | 每源每月文章数；月环比跌 > 50% 告警；1999 年前后面板空窗显式标注 |
 | 点时点 | 抽查 50 条 `published_at ≤ retrieved_at`；官方文件 `actual_date` 与日历一致 |
-| 每轮报告 | 去重率、语言分布、相关比例、API 用量 |
+| 每轮报告 | 去重率、语言分布、相关比例、细抽取待处理/失败数与 token 用量 |
 
 ## 10. 分期
 
 | 阶段 | 周 | 内容 | 产出 |
 |---|---|---|---|
 | 1 骨架 | 1–3 | 包结构、注册表、`store`、水位线；A 层全部数据集；中国 + 美国官方日历；D 层序列；`features` v0（只有 `events_coded` + `series`） | **可开始建模的月度特征表 v0** |
-| 2 API 面板 | 3–6 | Guardian / NYT / 人民日报；归一化、规则、embedding、本地粗分类、Haiku 细抽取；标注集与评估 | 面板事件表 + 评估报告 |
+| 2 API 面板 | 3–6 | Guardian / NYT / 人民日报；归一化、规则、embedding、本地粗分类、GLM-5.3-Flash 细抽取；标注集与评估 | 面板事件表 + 评估报告 |
 | 3 CC-NEWS + 站内档案 | 6–9 | WARC 流式管线；El País / zeit / Spiegel / Japan Times / Nikkei Asia 等；欧日官方日历 | 完整面板 2016+，欧洲日本 2016 前 |
 | 4 可选 | 9+ | Wayback 定向回填（BBC 等选定源）；LME / BDI 历史源补齐 | 补空窗 |
 
@@ -426,7 +424,7 @@ Reuters、AP 不做支柱源；CC-NEWS 中按域名顺带收录，不单独回�
 | NYT Archive API 翻页限制 | 改用 Article Search 按日窗口 + 版面过滤 |
 | Guardian 500 次/天 | 回填 2–3 周，与阶段 2 并行 |
 | 站点改版 / robots | fixture 测试即时发现；遵守 robots，≤ 2 req/s |
-| Haiku Batch 24 小时返回 | 周更节奏足够 |
+| Coding Plan 额度窗口（5 小时/周上限）与风控 | 工单队列可中断续跑；2 组并行、不做无限重试；只在 Claude Code（官方支持的工具）里消耗额度，不用 key 直连 |
 | 版权 | 面板正文只做个人研究，不再分发 |
 | Python 3.14 过新 | uv 固定 3.12 |
 
@@ -435,4 +433,4 @@ Reuters、AP 不做支柱源；CC-NEWS 中按域名顺带收录，不单独回�
 - 阶段 1：`features_monthly` v0 覆盖 1996–2026 无缺月；8 条已知事件 8/8 命中
 - 阶段 2：Guardian 1999+、NYT 1996+、人民日报 1996+ 三家连续；7.5 节评估全部达标
 - 阶段 3：面板 2016+ 无异常空月；CC-NEWS 单月处理 < 48 小时
-- 增量：周更单次 < 2 小时；月增 < 24 小时（含 Batch 等待）
+- 增量：周更单次 < 2 小时；月增 < 24 小时（含细抽取 worker）
