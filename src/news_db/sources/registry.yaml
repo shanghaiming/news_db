@@ -280,12 +280,12 @@ sources:
     start_date: 1996-01-01
     params:
       list_urls: ["https://www.stats.gov.cn/sj/zxfb/", "https://www.stats.gov.cn/sj/sjjd/"]
-      list_range: [1, 1]
-      item_selector: "ul.listContent li, div.list li"
+      max_pages: 120
+      item_selector: "div.list-content ul li"
       link_selector: "a"
       title_selector: "a"
       date_selector: "span"
-      body_selector: "div.TRS_Editor, div.pages_content, div.detail"
+      body_selector: "div.detail-content, div.TRS_Editor, div.pages_content, div.detail"
       agency: NBS
       country: CHN
       doc_type_map: {zxfb: release, sjjd: release}
@@ -300,6 +300,9 @@ sources:
     cadence: weekly
     start_date: 1996-01-01
     params:
+      # every customs.gov.cn path answers HTTP 412 with an obfuscated $_ts JS anti-bot challenge to non-browser
+      # clients; unrecoverable without a real browser/wayback transport and no bypass is permitted
+      blocked: "customs.gov.cn serves a site-wide JS anti-bot challenge (412 + $_ts script); needs a wayback/browser transport"
       list_urls: ["http://www.customs.gov.cn/customs/302249/302274/302277/index.html"]
       list_range: [1, 1]
       item_selector: "ul.list li, div.list li"
@@ -321,16 +324,17 @@ sources:
     cadence: weekly
     start_date: 1996-01-01
     params:
-      list_urls: ["http://www.mof.gov.cn/zhengwuxinxi/caizhengxinwen/", "http://www.mof.gov.cn/gkml/caizhengshuju/"]
-      list_range: [1, 1]
-      item_selector: "ul.list li, div.list li"
-      link_selector: "a"
+      list_urls: ["https://www.mof.gov.cn/gkml/caizhengshuju/", "https://www.mof.gov.cn/zhengwuxinxi/caizhengxinwen/"]
+      page_ext: htm   # TRS pagination here is index_N.htm
+      max_pages: 20
+      item_selector: "ul.xwfb_listbox li"
+      link_selector: "a:not([href$='.pdf'])"
       title_selector: "a"
       date_selector: "span"
-      body_selector: "div.content, div.TRS_Editor, div.detail"
+      body_selector: "div.TRS_Editor, div.my_doccontent, div.content, div.detail"
       agency: MOF
       country: CHN
-      doc_type_map: {caizhengxinwen: statement, caizhengshuju: release}
+      doc_type_map: {caizhengxinwen: statement, caizhengshuju: release, tongjishuju: release, zonghexinxi: release}
   - id: cn-ndrc
     layer: C
     transport: site_archive
@@ -379,12 +383,13 @@ sources:
     start_date: 1996-01-01
     params:
       list_urls: ["https://www.mee.gov.cn/ywdt/xwfb/", "https://www.mee.gov.cn/ywdt/dfnews/"]
-      list_range: [1, 1]
-      item_selector: "ul.list li, div.list li"
+      page_ext: shtml   # TRS pagination here is index_N.shtml
+      max_pages: 120
+      item_selector: "ul.cjcx_danduimg_list li"
       link_selector: "a"
-      title_selector: "a"
-      date_selector: "span"
-      body_selector: "div.content, div.TRS_Editor, div.detail"
+      title_selector: "h2.neiright_Title, dl dt a"
+      date_selector: "span.cjcx_shijian"
+      body_selector: "div.TRS_Editor, div.neiright_JPZ_GK_CP, div.detail"
       agency: MEE
       country: CHN
       doc_type_map: {xwfb: notice, dfnews: statement}
@@ -417,13 +422,12 @@ sources:
     cadence: weekly
     start_date: 1996-01-01
     params:
-      list_urls: ["https://home.treasury.gov/news/press-releases"]
-      list_range: [1, 1]
-      item_selector: "div.views-row, li"
-      link_selector: "a"
-      title_selector: "a"
-      date_selector: "time, span.date"
-      body_selector: "div.field--name-field-detailed-summary, div.field--name-body, article"
+      # the press-release list renders client-side only; these JSON shards are the site's own pagination
+      # data (the same manifest its news widgets fetch) and the only robots-allowed enumeration
+      list_urls: ["https://home.treasury.gov/news-data/press-releases/2026-2023.json", "https://home.treasury.gov/news-data/press-releases/2022-2019.json"]
+      json_items: {items_key: items, url_key: url, title_key: title, date_key: date}
+      title_selector: "h2"
+      body_selector: "article, div.field--name-field-detailed-summary, div.field--name-body"
       agency: Treasury
       country: USA
       doc_type_map: {press-releases: statement}
@@ -435,17 +439,20 @@ sources:
     lang: en
     cadence: weekly
     start_date: 1996-01-01
+    rate: 0.5   # site throttles to a "Network Busy" page under faster crawl rates
     params:
-      list_urls: ["https://www.boj.or.jp/en/announcements/index.htm"]
-      list_range: [1, 1]
-      item_selector: "ul.list li, dl.whatsnew li, li"
-      link_selector: "a"
-      title_selector: "a"
-      date_selector: "span, time"
-      body_selector: "div.contents, div.main-contents, article"
+      # /en/announcements/ now redirects to /en/about/; releases/minutes/statements live in per-year tables
+      list_urls:
+        - "https://www.boj.or.jp/en/mopo/mpmdeci/state_{year}/index.htm"
+        - "https://www.boj.or.jp/en/about/release_{year}/index.htm"
+        - "https://www.boj.or.jp/en/mopo/mpmsche_minu/minu_{year}/index.htm"
+      item_selector: "table tbody tr"
+      link_selector: "a:not([href$='.pdf'])"
+      date_selector: "td:nth-child(1)"
+      body_selector: "div.outline, div.mod_outer, main"
       agency: BOJ
       country: JPN
-      doc_type_map: {announcements: statement, "minutes": minutes, "outlook": statement}
+      doc_type_map: {state_: statement, minu_: minutes, release_: statement}
       scheduled: true
   - id: eu-ecb
     layer: C
@@ -455,17 +462,18 @@ sources:
     lang: en
     cadence: weekly
     start_date: 1999-01-01
+    rate: 0.2   # robots.txt Crawl-delay: 5
     params:
-      list_urls: ["https://www.ecb.europa.eu/press/pr/html/index.en.html", "https://www.ecb.europa.eu/press/govc/pr/mpr/html/index.en.html"]
-      list_range: [1, 1]
-      item_selector: "dl.definitions dt, li"
-      link_selector: "a"
-      title_selector: "a"
-      date_selector: "span.date, time"
-      body_selector: "div.main, article, div.section"
+      # the "All news & publications" list renders client-side from the ECB foedb JSON database;
+      # enumerate records via its year index instead (list_urls entry is an unused placeholder)
+      list_urls: ["https://www.ecb.europa.eu/"]
+      foedb_base: "https://www.ecb.europa.eu/foedb/dbs/foedb/publications.en/"
+      foedb_types_base: "https://www.ecb.europa.eu/foedb/dbs/foedb/publications_types/"
+      foedb_type_names: ["ECB Press release", "ECB Monetary policy decision", "ECB Monetary policy statement", "Combined monetary policy decisions and statement"]
+      body_selector: "main, div.content, article"
       agency: ECB
       country: EUU
-      doc_type_map: {press: statement, "govc": minutes}
+      doc_type_map: {press_conference: statement, "/press/pr/": statement}
       scheduled: true
 
   # ---------- D layer: series ----------

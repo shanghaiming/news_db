@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import re
 from urllib.parse import urljoin
 import trafilatura
@@ -10,10 +11,13 @@ SLUG_MAP = {"欧洲航线": "europe", "地中海航线": "mediterranean", "美�
 MIN_BODY = 20
 
 
+MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+
+
 def parse_date(text) -> str | None:
     if not text:
         return None
-    t = re.sub(r"(发布时间|发布|时间|日期|[:：|\[\]])", " ", str(text)).strip()
+    t = re.sub(r"(发布时间|发布|时间|日期|[:：|\[\]])", " ", str(text)).replace("\xa0", " ").strip()
     m = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})", t)
     if m:
         return "%04d-%02d-%02d" % tuple(int(x) for x in m.groups())
@@ -23,12 +27,78 @@ def parse_date(text) -> str | None:
     m = re.search(r"(\d{1,2})[/ ](\d{1,2})[/ ,]+(\d{4})", t)
     if m:
         return "%04d-%02d-%02d" % (int(m.group(3)), int(m.group(1)), int(m.group(2)))
+    # English month names ("Dec. 19, 2024", "Meeting on December 18 and 19, 2024")
+    m = re.search(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*(\d{1,2})(?:\s+and\s+\d{1,2})?\s*,?\s+(\d{4})", t, re.I)
+    if m:
+        return "%04d-%02d-%02d" % (int(m.group(3)), MONTHS[m.group(1).lower()], int(m.group(2)))
     return None
 
 
 def date_from_url(url: str) -> str | None:
     m = re.search(r"(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?!\d)", url)
     return "-".join(m.groups()) if m else None
+
+
+def extract_json_items(text: str, base_url: str, params: dict) -> list[dict]:
+    """List items straight from a JSON payload when a site has no crawlable HTML list (e.g. treasury's news-data shards)."""
+    spec = params["json_items"]
+    data = json.loads(text)
+    rows = data.get(spec.get("items_key", "items"), []) if isinstance(data, dict) else data
+    out = []
+    for it in rows:
+        u = it.get(spec.get("url_key", "url")) or ""
+        if not u:
+            continue
+        out.append({"url": urljoin(base_url, u), "title": str(it.get(spec.get("title_key", "title")) or "").strip(),
+                    "date_text": it.get(spec.get("date_key", "date"))})
+    return out
+
+
+def foedb_items(c, params: dict, since: dt.date, until: dt.date) -> list[dict]:
+    """Items from an ECB-style 'foedb' static JSON database, enumerated through its year index
+    (the public list pages render client-side only). Record layout is row-major flattened per metadata.header."""
+    base = params["foedb_base"].rstrip("/") + "/"
+    ver = c.get(base + "versions.json").json()[0]
+    root = f"{base}{ver['version']}/{ver['hash']}/"
+    md = c.get(root + "metadata.json").json()
+    hdr, cs, cg = md["header"], int(md["chunk_size"]), int(md["chunk_group_size"])
+    wanted = set(range(since.year, until.year + 1))
+    entries = [e for e in c.get(root + f"indexes/{params.get('foedb_year_field', 'year')}/index.json").json()
+               if str(e.get("value", "")).isdigit() and int(e["value"]) in wanted]
+    keep = None
+    if params.get("foedb_type_names"):
+        tb = params["foedb_types_base"].rstrip("/") + "/"
+        tv = c.get(tb + "versions.json").json()[0]
+        troot = f"{tb}{tv['version']}/{tv['hash']}/"
+        tmd = c.get(troot + "metadata.json").json()
+        thdr, tn = tmd["header"], len(tmd["header"])
+        td = c.get(troot + "data/0/chunk_0.json").json()
+        names = {dict(zip(thdr, td[i:i + tn]))["id_publication_type"]: dict(zip(thdr, td[i:i + tn]))["publication_name"]
+                 for i in range(0, len(td), tn)}
+        keep = {k for k, v in names.items() if v in set(params["foedb_type_names"])}
+    out: list[dict] = []
+    chunks: dict[int, list] = {}
+    n = len(hdr)
+    for e in entries:
+        for first, last in zip(e["first_sort_id_per_chunk"], e["last_sort_id_per_chunk"]):
+            for cid in range(first // cs, last // cs + 1):
+                if cid not in chunks:
+                    chunks[cid] = c.get(f"{root}data/{cid // cg}/chunk_{cid}.json").json()
+                d = chunks[cid]
+                for i in range(len(d) // n):
+                    rec = dict(zip(hdr, d[i * n:(i + 1) * n]))
+                    if keep is not None and rec.get("type") not in keep:
+                        continue
+                    if not rec.get("pub_timestamp"):
+                        continue
+                    u = next((x for x in (rec.get("documentTypes") or []) if str(x).endswith(".en.html")), None)
+                    if not u:
+                        continue
+                    ds = dt.datetime.fromtimestamp(int(rec["pub_timestamp"]), dt.timezone.utc).date().isoformat()
+                    out.append({"url": u if u.startswith("http") else urljoin(root, u),
+                                "title": str((rec.get("publicationProperties") or {}).get("Title", "")).strip(),
+                                "date_text": ds})
+    return out
 
 
 def extract_items(html: str, base_url: str, params: dict) -> list[dict]:
@@ -77,6 +147,7 @@ def extract_body(html: str, url: str, params: dict) -> tuple[str, str]:
 
 def paged_urls(list_url: str, params: dict):
     max_pages = int(params.get("max_pages", 100))
+    ext = params.get("page_ext", "html")
     if list_url.endswith("/"):
         yield list_url
         stem = list_url + "index"
@@ -87,7 +158,7 @@ def paged_urls(list_url: str, params: dict):
         yield list_url
         return
     for i in range(1, max_pages):
-        yield f"{stem}_{i}.html"
+        yield f"{stem}_{i}.{ext}"
 
 
 def _doc_type(url: str, mapping: dict) -> str | None:
@@ -142,6 +213,21 @@ def expand_list_urls(urls: list[str], since: dt.date, until: dt.date):
             yield u
 
 
+def list_pages(c, list_url: str, d, p: dict, since=None, until=None):
+    """Yield (base_url, items) for every list page behind one list_url (HTML, JSON or foedb-backed)."""
+    if p.get("foedb_base"):
+        yield "", foedb_items(c, p, since, until)
+        return
+    urls = list_pages_for_day(list_url, d, p) if d is not None else paged_urls(list_url, p)
+    for u in urls:
+        r = c.get(u)
+        if r.status_code == 404:
+            continue
+        r.raise_for_status()
+        items = extract_json_items(r.text, u, p) if p.get("json_items") else extract_items(r.text, u, p)
+        yield u, items
+
+
 def fetch(source, since: dt.date, until: dt.date, client=None):
     c = client or PoliteClient(rate=source.rate or 1.0)
     p = source.params
@@ -158,16 +244,10 @@ def fetch(source, since: dt.date, until: dt.date, client=None):
         seen: set[str] = set()
         for d in dates:
             for list_url in list_urls:
-                urls = list_pages_for_day(list_url, d, p) if d is not None else paged_urls(list_url, p)
                 stop = False
-                for u in urls:
+                for u, items in list_pages(c, list_url, d, p, since, until):
                     if stop:
                         break
-                    r = c.get(u)
-                    if r.status_code == 404:
-                        continue
-                    r.raise_for_status()
-                    items = extract_items(r.text, u, p)
                     if not items:
                         break
                     for it in items:
