@@ -7,7 +7,7 @@ sources:
     loader: gdelt1
     cadence: yearly
     start_date: 1996-01-01
-    end_date: 2012-12-31   # GDELT 1.0 archives stop here; 2015+ is covered by gdelt2-agg
+    end_date: 2013-03-31   # GDELT 1.0 monthly archives stop here; 2015+ is covered by gdelt2-agg
     params:
       countries: [USA, CHN, JPN, DEU, GBR, FRA, ITA, ESP, NLD, BEL, POL, AUT, CHE, SWE, NOR, FIN, DNK, IRL]
       files:

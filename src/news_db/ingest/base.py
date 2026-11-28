@@ -50,6 +50,8 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
     start = _parse_date(since, None) or _parse_date(wm.get("last_published_at"), None) or _parse_date(src.start_date, today)
     since_d = start - dt.timedelta(days=2)
     until_d = _parse_date(until, today)
+    if src.end_date:
+        until_d = min(until_d, _parse_date(src.end_date, today))   # archives that stop at a fixed date
     run_id = io.hid(source_id, io.now_utc().isoformat())
     started = io.now_utc()
     io.upsert_duck("ingest_runs", [{"run_id": run_id, "source_id": source_id, "started_at": started, "finished_at": None,
