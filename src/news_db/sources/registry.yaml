@@ -507,7 +507,10 @@ sources:
     start_date: 1996-01-01
     env_key: EIA_API_KEY
     params:
-      routes: [petroleum/stoc/wceus, natural-gas/sto/nus, coal/prod/sum, electricity/retail-sales]
+      routes:
+        - {path: petroleum/stoc/wceus, series: [WCESTUS1]}
+        - {path: natural-gas/sto/nus, series: [NUS2NUS2]}
+        - {path: coal/prod/sum, series: [CISPUS]}
       freq: monthly
   - id: scfi
     layer: D
@@ -533,3 +536,12 @@ sources:
     cadence: yearly
     start_date: 1996-01-01
     params: {reporters: [156, 842, 392, 380], partners: [0], freq: A}
+  - id: acled
+    layer: A
+    transport: api
+    api: acled
+    target: events_coded
+    cadence: yearly
+    start_date: 2018-01-01
+    env_key: ACLED_KEY
+    params: {countries: [China, United States, Japan, Germany, France, United Kingdom, Italy, Spain, Netherlands, Belgium, Poland]}

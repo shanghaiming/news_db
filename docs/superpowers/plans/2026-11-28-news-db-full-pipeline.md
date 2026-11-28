@@ -2026,6 +2026,8 @@ def test_nyt_paginates_per_day(monkeypatch):
     monkeypatch.setenv("K", "x")
     calls = []
     def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /")
         page = int(request.url.params["page"])
         calls.append((request.url.params["begin_date"], page))
         docs = [{"web_url": f"https://www.nytimes.com/2024/01/01/{page}", "headline": {"main": f"T{page}"},
@@ -2058,7 +2060,7 @@ def test_eia_and_comtrade(monkeypatch):
     ])
     s = _src("eia", target="series", params={"routes": [{"path": "petroleum/stoc/wceus", "series": ["WCESTUS1"]}], "freq": "monthly"}, env="K")
     rows = list(api.eia(s, dt.date(2024, 1, 1), dt.date(2024, 12, 31), client=c))
-    assert rows[0]["series_id"] == "eia.petroleum_stoc_wceus.WCESTUS1" and rows[0]["obs_date"] == "2024-01"
+    assert rows[0]["series_id"] == "eia.petroleum_stoc_wceus.WCESTUS1" and rows[0]["obs_date"] == "2024-01-01"
     s = _src("comtrade", target="series", params={"reporters": [156], "partners": [0], "freq": "A"})
     rows = list(api.comtrade(s, dt.date(2024, 1, 1), dt.date(2024, 12, 31), client=c))
     assert rows[0]["series_id"] == "comtrade.156.X.0" and rows[0]["value"] == 3.5e12
@@ -2087,6 +2089,11 @@ def _key(source) -> str:
 def _series(sid, freq, obs_date, value, source, unit=None):
     return {"series_id": sid, "freq": freq, "obs_date": obs_date, "value": value, "release_date": None,
             "vintage": "v1", "unit": unit, "source_id": source.id}
+
+
+def _period(p: str) -> str:
+    """ISO-ish observation date: '2024-01' (EIA monthly) and '2024' (Comtrade yearly) become the first day of the period."""
+    return p + "-01" if re.fullmatch(r"\d{4}-\d{2}", p) else (p + "-01-01" if re.fullmatch(r"\d{4}", p) else p)
 
 
 def _days(since, until):
@@ -2180,7 +2187,7 @@ def eia(source, since, until, client=None):
                 if d.get("value") is None:
                     continue
                 yield _series(f"eia.{re.sub(r'[^A-Za-z0-9]+', '_', route['path'])}.{d['series']}", source.params["freq"],
-                              d["period"], float(d["value"]), source, d.get("units"))
+                              _period(str(d["period"])), float(d["value"]), source, d.get("units"))
     finally:
         if client is None:
             c.close()
@@ -2201,7 +2208,7 @@ def comtrade(source, since, until, client=None):
                     for d in r.json().get("data", []):
                         if d.get("primaryValue") is None:
                             continue
-                        yield _series(f"comtrade.{rep}.{d['flowCode']}.{d['partnerCode']}", "yearly", f"{year}",
+                        yield _series(f"comtrade.{rep}.{d['flowCode']}.{d['partnerCode']}", "yearly", f"{year}-01-01",
                                       float(d["primaryValue"]), source, "USD")
     finally:
         if client is None:
