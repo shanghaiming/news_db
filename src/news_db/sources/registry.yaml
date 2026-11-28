@@ -439,7 +439,7 @@ sources:
     lang: en
     cadence: weekly
     start_date: 1996-01-01
-    rate: 0.5   # site throttles to a "Network Busy" page under faster crawl rates
+    rate: 0.3   # site throttles to a "Network Busy" page and drops connections under faster crawl rates
     params:
       # /en/announcements/ now redirects to /en/about/; releases/minutes/statements live in per-year tables
       list_urls:

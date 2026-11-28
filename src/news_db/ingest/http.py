@@ -98,7 +98,13 @@ class PoliteClient:
         if not self._allowed(url):
             raise httpx.HTTPError(f"robots.txt disallows {url}")
         for attempt in range(4):
-            r = self._client_for(url).request(method, url, **kw)
+            try:
+                r = self._client_for(url).request(method, url, **kw)
+            except httpx.TransportError:   # dropped connections from throttling sites
+                if attempt == 3:
+                    raise
+                self._sleep(2 ** attempt)
+                continue
             self._bump(host)
             if r.status_code not in (429, 500, 502, 503, 504):
                 return r
