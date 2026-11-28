@@ -23,6 +23,8 @@ FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
 FINE_GROUP = int(os.environ.get("NEWS_DB_FINE_GROUP", "25"))
 FINE_WORKERS = int(os.environ.get("NEWS_DB_FINE_WORKERS", "2"))
 CLAUDE_BIN = os.environ.get("NEWS_DB_CLAUDE_BIN", "claude")
+# settings file passed to the worker CLI (`claude --settings …`); picks up the user's glm53 profile when present
+CLAUDE_SETTINGS = os.environ.get("NEWS_DB_CLAUDE_SETTINGS") or str(Path.home() / ".claude" / "glm53.setting.json")
 EXTRACTOR_VERSION = "0.1.0"
 PROMPT_VERSION = "p1"
 PARQUET_DIRS = {
