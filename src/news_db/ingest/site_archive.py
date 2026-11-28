@@ -62,7 +62,7 @@ def extract_body(html: str, url: str, params: dict) -> tuple[str, str]:
     tree = LexborHTMLParser(html)
     for n in tree.css("script, style, noscript, nav, footer"):
         n.decompose()
-    tnode = tree.css_first("h1") or (tree.css_first(params["title_selector"]) if params.get("title_selector") else None)
+    tnode = (tree.css_first(params["title_selector"]) if params.get("title_selector") else None) or tree.css_first("h1")
     title = tnode.text().strip() if tnode else ""
     for sel in (s.strip() for s in params["body_selector"].split(",")):
         node = tree.css_first(sel) if sel else None
@@ -133,6 +133,15 @@ def _item_date(it: dict, d: dt.date | None, params: dict) -> str | None:
     return parse_date(it["date_text"]) or date_from_url(it["url"]) or (d.isoformat() if d else None)
 
 
+def expand_list_urls(urls: list[str], since: dt.date, until: dt.date):
+    for u in urls:
+        if "{year" in u:
+            for y in range(since.year, until.year + 1):
+                yield u.replace("{year}", str(y))
+        else:
+            yield u
+
+
 def fetch(source, since: dt.date, until: dt.date, client=None):
     c = client or PoliteClient(rate=source.rate or 1.0)
     p = source.params
@@ -143,11 +152,12 @@ def fetch(source, since: dt.date, until: dt.date, client=None):
                 r.raise_for_status()
                 yield from parse_series_table(r.text, p, source)
             return
-        daily = any("{date" in u for u in p["list_urls"])
+        list_urls = list(expand_list_urls(p["list_urls"], since, until))
+        daily = any("{date" in u for u in list_urls)
         dates = [since + dt.timedelta(days=i) for i in range((until - since).days + 1)] if daily else [None]
         seen: set[str] = set()
         for d in dates:
-            for list_url in p["list_urls"]:
+            for list_url in list_urls:
                 urls = list_pages_for_day(list_url, d, p) if d is not None else paged_urls(list_url, p)
                 stop = False
                 for u in urls:

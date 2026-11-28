@@ -45,3 +45,11 @@ def test_run_source_failure_is_recorded(store, monkeypatch):
     res = base.run_source("guardian")
     assert res["status"] == "failed" and "network down" in res["error"]
     assert io.query_duck("ingest_runs")[0]["status"] == "failed"
+
+
+def test_run_source_blocks_robots_denied(store, monkeypatch):
+    monkeypatch.setattr(base.registry, "load_registry", lambda path=None: {
+        "cn-pboc": base.registry.Source(id="cn-pboc", layer="C", transport="site_archive", kind="official", cadence="weekly", start_date="2024-01-01", params={"robots_blocked": True})})
+    res = base.run_source("cn-pboc")
+    assert res["status"] == "blocked" and res["records"] == 0
+    assert io.query_duck("ingest_runs")[0]["status"] == "blocked"

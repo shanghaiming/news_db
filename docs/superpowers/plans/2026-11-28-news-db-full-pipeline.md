@@ -5495,7 +5495,7 @@ def report() -> dict:
         return {"raw": raw_n, "articles": art_n, "dedupe_ratio": round(1 - art_n / raw_n, 3) if raw_n else None,
                 "official_docs": q("SELECT count(*) FROM official_docs"), "events_coded": q("SELECT count(*) FROM events_coded"),
                 "events_extracted": q("SELECT count(*) FROM events_extracted"), "series_rows": q("SELECT count(*) FROM series"),
-                "relevant_ratio": q("SELECT COALESCE(AVG(relevant_score >= 0.5), 0) FROM articles_v"),
+                "relevant_ratio": q("SELECT COALESCE(AVG(CASE WHEN relevant_score >= 0.5 THEN 1 ELSE 0 END), 0) FROM articles_v"),
                 "langs": dict(con.execute("SELECT lang, count(*) FROM articles GROUP BY 1 ORDER BY 2 DESC LIMIT 10").fetchall()),
                 "batches": q("SELECT count(*) FROM batches"), "fine_pending": q("SELECT count(*) FROM fine_runs WHERE status = 'pending'"),
                 "fine_errored": q("SELECT count(*) FROM fine_runs WHERE status = 'errored'"),
@@ -5797,6 +5797,13 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 
 **Files:** none (verification only)
 
+**Executed 2026-11-28** (keyless sources; Guardian/NYT/FRED skipped for missing API keys). Findings fixed inline:
+- `us-fed` selectors were dead: the press listing pages changed. New scheme — per-year archive `newsevents/pressreleases/{year}-press.htm` (exists 2016–2026; older years live in the retired boarddocs layout and need a wayback transport), `item_selector "div.eventlist div.row"`, `date_selector "time"`, `title_selector "a, h3.title"`, `body_selector "div#article"`, `start_date 2016-01-01`. `site_archive.fetch` gained `{year}` list-url expansion (`expand_list_urls`) and `extract_body` prefers an explicit `title_selector` over the site `<h1>` (Fed banner h1 is generic). Result: 13/13 January-2024 Fed press releases ingested.
+- `cn-pboc` is robots-blocked (their robots.txt allows only Baiduspider): registry carries `robots_blocked: true` and `run_source` finishes such sources with status `blocked` instead of a network failure.
+- `resource.hf_env()` (called by `embed` and `coarse` before loading models): drops the machine's invalid `socks://` proxy vars and sets `HF_ENDPOINT=https://hf-mirror.com` unless already set — HF downloads previously crashed inside huggingface_hub's httpx.
+- `report()`'s `relevant_ratio` needed `AVG(CASE WHEN …)` — DuckDB has no `AVG(BOOLEAN)`.
+Live results: normalize 13 official docs → rules 0 articles (no articles in this window) → embed/coarse clean → fine 13/13 done in one group (glm-5.3-flash via the glm53 settings profile; 5,510 prompt + 4,550 completion tokens; real FOMC events with sector/sub_topic/direction/policy_stance) → features monthly `{'events': 3}` → validate (pit 0 violations) and report OK.
+
 - [ ] **Step 1: Initialise and configure keys**
 
 Run: `cp .env.example .env && $EDITOR .env` — fill `GUARDIAN_API_KEY`, `NYT_API_KEY`, `FRED_API_KEY` (free registration at api.guardian.com, developer.nytimes.com, fred.stlouisfed.org; sources whose key is missing are skipped with a warning). No model key: the fine stage runs the already-configured `claude` CLI (`claude --version` must print ≥ 2.1). Then `set -a; . ./.env; set +a && uv sync --extra ml --extra gcp --extra dev && uv run news_db init`.
@@ -5845,6 +5852,62 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - [ ] **Step 1: Write the script**
 
 ```bash
+#!/usr/bin/env bash
+# Ordered, single-job, memory-guarded backfill of every source, then extraction and features.
+# Start:  nohup bash scripts/backfill_all.sh > data/runs/backfill.log 2>&1 &
+# Watch:  tail -f data/runs/backfill.log ; free -g ; nvidia-smi
+set -u
+cd "$(dirname "$0")/.."
+mkdir -p data/runs/logs
+MIN_RAM_GB=${MIN_RAM_GB:-7}
+[ -f .env ] && export $(grep -v '^#' .env | grep -v '^$' | xargs)
+# HF model downloads: the local socks:// ALL_PROXY breaks httpx inside huggingface_hub; hf-mirror is direct.
+unset ALL_PROXY all_proxy HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+export HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}
+
+need_ram() {
+  while [ "$(awk '/MemAvailable/ {printf "%.0f", $2/1048576}' /proc/meminfo)" -lt "$MIN_RAM_GB" ]; do
+    echo "waiting for ${MIN_RAM_GB}GB free RAM ($(date))"; sleep 300
+  done
+}
+step() { local name=$1; shift; need_ram; echo "=== $name $(date)"; nice -n 10 uv run --extra ml --extra gcp news_db "$@" > "data/runs/logs/$name.log" 2>&1 || echo "FAILED $name"; }
+
+# 1. series (small)
+for s in fred-fx fred-rates fred-commodities pink-sheet eia comtrade scfi; do step "bf-$s" backfill --source "$s"; done
+# 2. coded events (bulk files)
+for s in icews gta ucdp-ged vdem dpi reign epu gsdb gdelt1-events acled; do step "bf-$s" backfill --source "$s"; done
+step bf-gdelt2 backfill --source gdelt2-agg
+# 3. official texts
+for s in cn-pboc cn-nbs cn-gacc cn-mof cn-ndrc cn-mofcom cn-mee us-fed us-treasury jp-boj eu-ecb; do step "bf-$s" backfill --source "$s"; done
+step norm-1 extract --stage normalize; step rules-1 extract --stage rules
+step feat-0 features --freq monthly            # features v0: coded events + series + official (no fine extraction yet)
+# 4. narrative panel, pre-2016 via APIs/site archives (slow: NYT ~3 days, People's Daily ~6 days, Guardian 2-3 weeks)
+step bf-nyt backfill --source nyt
+step norm-2 extract --stage normalize; step rules-2 extract --stage rules
+step bf-peoples-daily backfill --source peoples-daily
+for s in el-pais zeit japan-times; do step "bf-$s" backfill --source "$s"; done
+step norm-3 extract --stage normalize; step rules-3 extract --stage rules
+step bf-guardian backfill --source guardian
+# 5. CC-NEWS month by month: each month is 130-690 WARC files of ~1 GB (130-690 GB streamed, ~9 MB/s direct
+#    => 4-21 h/month; only panel domains are kept on disk). An interrupted month resumes from
+#    data/runs/ccnews_done.txt: rerun the same backfill command. Disjoint months may run in parallel processes.
+y=2016; m=8
+while [ "$y$m" -le "$(date +%Y%m)" ]; do
+  last=$(date -d "$y-$m-01 +1 month -1 day" +%Y-%m-%d)
+  step "bf-ccnews-$y-$m" backfill --source ccnews-panel --since "$y-$m-01" --until "$last"
+  m=$((m+1)); [ "$m" -gt 12 ] && { m=1; y=$((y+1)); }
+done
+step norm-4 extract --stage normalize; step rules-4 extract --stage rules
+# 6. GPU stages (one at a time; each refuses to start with < 3.5 GB free VRAM and < 6 GB free RAM)
+step embed extract --stage embed
+step coarse extract --stage coarse
+# 7. Fine extraction on the GLM Coding Plan via the claude CLI (stops itself when the plan quota is spent; just re-run)
+step fine-submit extract --stage fine-submit
+step fine-run extract --stage fine-run
+echo "fine extraction pass $(date); if 'fine_pending' in 'uv run news_db report' is > 0, re-run 'uv run news_db extract --stage fine-run' after the quota reset, then:"
+step feat-1 features --freq monthly; step feat-w features --freq weekly
+step validate validate; step report report
+echo "DONE $(date)"
 #!/usr/bin/env bash
 # Ordered, single-job, memory-guarded backfill of every source, then extraction and features.
 # Start:  nohup bash scripts/backfill_all.sh > data/runs/backfill.log 2>&1 &

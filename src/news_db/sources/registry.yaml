@@ -248,6 +248,8 @@ sources:
     cadence: weekly
     start_date: 1996-01-01
     params:
+      # robots.txt allows only Baiduspider; direct crawling is blocked until a wayback transport exists
+      robots_blocked: true
       list_urls: ["http://www.pbc.gov.cn/goutongjiaoliu/113456/113469/index.html", "http://www.pbc.gov.cn/zhengcehuobisi/125207/125227/125957/index.html"]
       list_range: [1, 1]
       item_selector: "ul.list li, div.list li"
@@ -383,15 +385,14 @@ sources:
     region: US
     lang: en
     cadence: weekly
-    start_date: 1996-01-01
+    start_date: 2016-01-01   # year archives exist for 2016+; older press lives in the retired boarddocs layout (needs wayback)
     params:
-      list_urls: ["https://www.federalreserve.gov/newsevents/pressreleases.htm", "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"]
-      list_range: [1, 1]
-      item_selector: "div.panel-prefilter li, div.fomc-meeting__month li, ul.list-unstyled li"
+      list_urls: ["https://www.federalreserve.gov/newsevents/pressreleases/{year}-press.htm"]
+      item_selector: "div.eventlist div.row"
       link_selector: "a"
-      title_selector: "a"
-      date_selector: "time, .panel__time"
-      body_selector: "div.col-xs-12.col-sm-8.col-md-8, article, div.panel-prefilter"
+      title_selector: "a, h3.title"
+      date_selector: "time"
+      body_selector: "div#article"
       agency: Fed
       country: USA
       doc_type_map: {pressreleases: statement, fomccalendars: minutes, minutes: minutes}

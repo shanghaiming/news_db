@@ -50,6 +50,7 @@ def parse_json(text: str) -> dict | None:
 class CoarseModel:
     def __init__(self, model_name: str = config.COARSE_MODEL):
         resource.check(need_vram_gb=3.5)
+        resource.hf_env()
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
         bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)

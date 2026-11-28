@@ -79,7 +79,7 @@ def report() -> dict:
         return {"raw": raw_n, "articles": art_n, "dedupe_ratio": round(1 - art_n / raw_n, 3) if raw_n else None,
                 "official_docs": q("SELECT count(*) FROM official_docs"), "events_coded": q("SELECT count(*) FROM events_coded"),
                 "events_extracted": q("SELECT count(*) FROM events_extracted"), "series_rows": q("SELECT count(*) FROM series"),
-                "relevant_ratio": q("SELECT COALESCE(AVG(relevant_score >= 0.5), 0) FROM articles_v"),
+                "relevant_ratio": q("SELECT COALESCE(AVG(CASE WHEN relevant_score >= 0.5 THEN 1 ELSE 0 END), 0) FROM articles_v"),
                 "langs": dict(con.execute("SELECT lang, count(*) FROM articles GROUP BY 1 ORDER BY 2 DESC LIMIT 10").fetchall()),
                 "batches": q("SELECT count(*) FROM batches"), "fine_pending": q("SELECT count(*) FROM fine_runs WHERE status = 'pending'"),
                 "fine_errored": q("SELECT count(*) FROM fine_runs WHERE status = 'errored'"),

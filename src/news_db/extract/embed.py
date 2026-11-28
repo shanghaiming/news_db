@@ -11,6 +11,7 @@ MAX_CHARS = 1500
 
 
 def _default_encode_fn():
+    resource.hf_env()
     from sentence_transformers import SentenceTransformer
     model = SentenceTransformer(config.EMBED_MODEL, device="cuda")
     model.max_seq_length = 512

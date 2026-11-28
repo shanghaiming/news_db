@@ -53,3 +53,11 @@ def apply_nice() -> None:
         os.nice(10)
     except OSError:
         pass
+
+
+def hf_env() -> None:
+    """Prepare the environment for Hugging Face downloads: this machine's socks:// ALL_PROXY is
+    invalid for httpx (used inside huggingface_hub) and hf-mirror.com is reachable directly."""
+    for k in ("ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        os.environ.pop(k, None)
+    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")

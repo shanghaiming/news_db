@@ -56,6 +56,8 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
                                     "status": "running", "records": 0, "error": None}], pk="run_id")
     if missing := registry.missing_env(src):
         return _finish(run_id, source_id, started, 0, "failed", f"missing env {missing}")
+    if src.params.get("robots_blocked"):
+        return _finish(run_id, source_id, started, 0, "blocked", "site robots.txt forbids crawling; needs a wayback transport")
     if until_d < since_d:
         return _finish(run_id, source_id, started, 0, "success", None)
     try:
