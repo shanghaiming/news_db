@@ -516,6 +516,7 @@ sources:
     layer: D
     transport: site_archive
     kind: series
+    target: series
     cadence: weekly
     start_date: 2002-01-01
     params:

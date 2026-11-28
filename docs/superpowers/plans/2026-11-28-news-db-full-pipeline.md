@@ -2420,7 +2420,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 
 **Files:**
 - Create: `src/news_db/ingest/site_archive.py`
-- Modify: `src/news_db/ingest/base.py` (add `"site_archive": site_archive.fetch`)
+- Modify: `src/news_db/ingest/base.py` (add `"site_archive": site_archive.fetch`), `src/news_db/sources/registry.yaml` (`scfi.target: series`)
 - Test: `tests/test_site_archive.py`
 
 **Interfaces:**
@@ -2511,13 +2511,14 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.ingest.site_a
 ```python
 import datetime as dt
 import re
-from urllib.parse import urljoin, urlparse
-import selectolax
+from urllib.parse import urljoin
 import trafilatura
+from selectolax.lexbor import LexborHTMLParser
 from news_db.ingest import loaders
 from news_db.ingest.http import PoliteClient
 
 SLUG_MAP = {"欧洲航线": "europe", "地中海航线": "mediterranean", "美西航线": "uswc", "美东航线": "usec", "综合指数": "composite"}
+MIN_BODY = 20
 
 
 def parse_date(text) -> str | None:
@@ -2542,7 +2543,7 @@ def date_from_url(url: str) -> str | None:
 
 
 def extract_items(html: str, base_url: str, params: dict) -> list[dict]:
-    tree = selectolax.parser.HTMLParser(html)
+    tree = LexborHTMLParser(html)
     items = []
     if params.get("item_selector"):
         for node in tree.css(params["item_selector"]):
@@ -2569,17 +2570,20 @@ def extract_items(html: str, base_url: str, params: dict) -> list[dict]:
 
 
 def extract_body(html: str, url: str, params: dict) -> tuple[str, str]:
-    tree = selectolax.parser.HTMLParser(html)
+    tree = LexborHTMLParser(html)
+    for n in tree.css("script, style, noscript, nav, footer"):
+        n.decompose()
+    tnode = tree.css_first("h1") or (tree.css_first(params["title_selector"]) if params.get("title_selector") else None)
+    title = tnode.text().strip() if tnode else ""
     for sel in (s.strip() for s in params["body_selector"].split(",")):
-        node = tree.css_first(sel)
-        if node is not None and len(node.text()) > 50:
-            tnode = tree.css_first(params["title_selector"]) if params.get("title_selector") else tree.css_first("h1")
-            title = tnode.text().strip() if tnode else ""
-            return title, re.sub(r"[ \t]+\n", "\n", node.text(separator="\n", default="")).strip()
+        node = tree.css_first(sel) if sel else None
+        if node is not None and len(node.text()) > MIN_BODY:
+            return title, re.sub(r"[ \t]+\n", "\n", node.text(separator="\n")).strip()
     doc = trafilatura.bare_extraction(html, url=url, include_comments=False, output_format="python")
-    if doc is None:
-        return "", ""
-    return (doc.title or "").strip(), (doc.text or "").strip()
+    if doc is not None:
+        return (doc.title or title or "").strip(), (doc.text or "").strip()
+    body = tree.css_first("body")
+    return title, body.text(separator="\n").strip() if body else ""
 
 
 def paged_urls(list_url: str, params: dict):
@@ -2620,7 +2624,7 @@ def _row(source, url, title, body, ds, params):
 
 
 def parse_series_table(html: str, params: dict, source):
-    tree = selectolax.parser.HTMLParser(html)
+    tree = LexborHTMLParser(html)
     for tr in tree.css("table tr"):
         cells = [td.text().strip() for td in tr.css("td")]
         if len(cells) < 3:
@@ -2632,6 +2636,12 @@ def parse_series_table(html: str, params: dict, source):
         name = SLUG_MAP.get(cells[0]) or re.sub(r"[^A-Za-z0-9]+", "_", cells[0]).strip("_").lower() or "value"
         yield {"series_id": f"{params['series_id']}.{name}", "freq": params["freq"], "obs_date": ds, "value": v,
                "release_date": None, "vintage": "v1", "unit": None, "source_id": source.id}
+
+
+def _item_date(it: dict, d: dt.date | None, params: dict) -> str | None:
+    if params.get("date_from") == "list_url":
+        return d.isoformat() if d else date_from_url(it["url"])
+    return parse_date(it["date_text"]) or date_from_url(it["url"]) or (d.isoformat() if d else None)
 
 
 def fetch(source, since: dt.date, until: dt.date, client=None):
@@ -2665,7 +2675,7 @@ def fetch(source, since: dt.date, until: dt.date, client=None):
                         if it["url"] in seen:
                             continue
                         seen.add(it["url"])
-                        ds = parse_date(it["date_text"]) or (date_from_url(it["url"]) if p.get("date_from") == "list_url" else None) or (d.isoformat() if d else None)
+                        ds = _item_date(it, d, p)
                         if not ds or ds < since.isoformat() or ds > until.isoformat():
                             continue
                         det = c.get(it["url"])
