@@ -1,5 +1,6 @@
 import argparse
 import logging
+from pathlib import Path
 from news_db import resource
 
 
@@ -13,6 +14,25 @@ def build_parser() -> argparse.ArgumentParser:
     bf.add_argument("--since", default=None)
     bf.add_argument("--until", default=None)
     bf.set_defaults(func=_backfill)
+    up = sub.add_parser("update", help="incremental update")
+    g = up.add_mutually_exclusive_group(required=True)
+    g.add_argument("--weekly", action="store_true")
+    g.add_argument("--monthly", action="store_true")
+    up.add_argument("--since", default=None)
+    up.add_argument("--until", default=None)
+    up.add_argument("--skip-extract", action="store_true")
+    up.set_defaults(func=_update)
+    ex = sub.add_parser("extract", help="run one extraction stage")
+    ex.add_argument("--stage", required=True, choices=["normalize", "rules", "embed", "coarse", "fine-submit", "fine-run", "fine-collect", "fine"])
+    ex.set_defaults(func=_extract)
+    fe = sub.add_parser("features", help="rebuild feature tables")
+    fe.add_argument("--freq", default="monthly", choices=["weekly", "monthly"])
+    fe.add_argument("--since", default=None)
+    fe.add_argument("--until", default=None)
+    fe.set_defaults(func=_features)
+    cr = sub.add_parser("cron", help="print crontab lines")
+    cr.add_argument("--root", default=str(Path.cwd()))
+    cr.set_defaults(func=_cron)
     return p
 
 
@@ -40,3 +60,34 @@ def _backfill(args) -> int:
     for r in results:
         print(r)
     return 0 if all(r["status"] == "success" for r in results) else 1
+
+
+def _update(args) -> int:
+    import json
+    from news_db.update import runner
+    mode = "weekly" if args.weekly else "monthly"
+    print(json.dumps(runner.update(mode, since=args.since, until=args.until, skip_extract=args.skip_extract), default=str, ensure_ascii=False))
+    return 0
+
+
+def _extract(args) -> int:
+    from news_db.extract import coarse, embed, fine, normalize, rules
+    stage = args.stage
+    fn = {"normalize": normalize.run, "rules": rules.run, "embed": embed.run, "coarse": coarse.run,
+          "fine-submit": fine.submit, "fine-run": fine.run, "fine-collect": fine.collect,
+          "fine": lambda: print("submitted", fine.submit()) or print("groups", fine.run()) or fine.collect()}[stage]
+    print(fn())
+    return 0
+
+
+def _features(args) -> int:
+    from news_db.features import aggregate
+    print(aggregate.build(args.freq, since=args.since, until=args.until))
+    print(aggregate.build_release_calendar())
+    return 0
+
+
+def _cron(args) -> int:
+    from news_db.update import runner
+    print(runner.cron_lines(args.root), end="")
+    return 0

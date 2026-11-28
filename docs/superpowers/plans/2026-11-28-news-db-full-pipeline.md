@@ -5146,8 +5146,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 
 `tests/test_update.py`:
 ```python
-import pytest
-from news_db import config, resource
+from news_db import resource
 from news_db.ingest import base
 from news_db.update import runner
 
@@ -5174,6 +5173,7 @@ def test_update_runs_pipeline_in_order(store, monkeypatch):
     monkeypatch.setattr(runner.fine, "collect", lambda **kw: calls.append("collect") or 0)
     monkeypatch.setattr(runner.aggregate, "build", lambda freq, since=None, until=None: calls.append(f"features:{freq}") or {"events": 1, "series": 1})
     monkeypatch.setattr(runner, "select_sources", lambda mode: ["guardian"])
+    monkeypatch.setattr(runner.registry, "missing_env", lambda src: None)   # guardian's API key is not set in tests
     out = runner.update("weekly")
     assert calls == ["ingest:guardian", "normalize", "rules", "coarse", "submit", "run", "collect", "features:weekly"]
     assert out["embed"] == "skipped" and out["fine_submitted"] == 0 and out["fine_groups"] == 0 and out["fine_collected"] == 0
@@ -5211,7 +5211,6 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.update'`
 ```python
 import logging
 import shutil
-from pathlib import Path
 from news_db import config, registry, resource
 from news_db.ingest import base
 from news_db.extract import coarse, embed, fine, normalize, rules
