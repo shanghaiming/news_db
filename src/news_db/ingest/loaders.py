@@ -153,4 +153,31 @@ def _obs_date(keys: dict) -> str | None:
     return f"{int(y)}-{int(m):02d}-01"
 
 
-LOADERS = {"gdelt1": gdelt1, "icews": icews, "gta": gta, "ucdp": ucdp, "gsdb": gsdb, "wide_to_long": wide_to_long}
+def pink_sheet(path: Path, source):
+    """World Bank CMO 'Monthly Prices' sheet: two header rows (name, unit), data keyed 1960M01."""
+    p = source.params
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    ws = wb[p.get("sheet", "Monthly Prices")]
+    rows = list(ws.iter_rows(values_only=True))
+
+    def is_data(r):
+        return bool(r and isinstance(r[0], str) and re.fullmatch(r"\d{4}M\d{2}", r[0].strip()))
+
+    first = next(i for i, r in enumerate(rows) if is_data(r))
+    names, units = rows[first - 2], rows[first - 1]
+    for r in rows[first:]:
+        if not is_data(r):
+            continue
+        obs = f"{r[0][:4]}-{r[0][5:7]}-01"
+        for col, (name, unit, v) in enumerate(zip(names, units, r)):
+            if col == 0 or not name:
+                continue
+            val = _f(v)
+            if val is None:
+                continue
+            sid = f"{p['prefix']}.{re.sub(r'[^A-Za-z0-9]+', '_', str(name)).strip('_').lower()}"
+            yield {"series_id": sid, "freq": p["freq"], "obs_date": obs, "value": val,
+                   "release_date": None, "vintage": "v1", "unit": (str(unit).strip() if unit else None), "source_id": source.id}
+
+
+LOADERS = {"gdelt1": gdelt1, "icews": icews, "gta": gta, "ucdp": ucdp, "gsdb": gsdb, "wide_to_long": wide_to_long, "pink_sheet": pink_sheet}

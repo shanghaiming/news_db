@@ -31,6 +31,27 @@ def test_file_urls_resolves_page_spec():
     assert bulk_file.file_urls(s, dt.date(2024, 1, 1), dt.date(2024, 3, 1), client=c) == ["https://docs.host/v1/CMO-Monthly.xlsx"]
 
 
+def test_pink_sheet_loader(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Monthly Prices"
+    ws.append(["World Bank Commodities"])
+    ws.append([None])
+    ws.append([None, "Crude oil, Brent", "Natural gas, US"])
+    ws.append([None, "($/bbl)", "($/mmbtu)"])
+    for y in (2019, 2020):
+        for m in (11, 12):
+            ws.append([f"{y}M{m:02d}", "63.4", "2.1" if m == 11 else "…"])
+    f = tmp_path / "cmo.xlsx"
+    wb.save(f)
+    s = _src(target="series", loader="pink_sheet", params={"sheet": "Monthly Prices", "prefix": "pink", "freq": "monthly"})
+    rows = list(loaders.pink_sheet(f, s))
+    assert len(rows) == 6   # brent × 4 months + gas × 2 (the '…' cells are skipped)
+    assert rows[0] == {"series_id": "pink.crude_oil_brent", "freq": "monthly", "obs_date": "2019-11-01", "value": 63.4,
+                       "release_date": None, "vintage": "v1", "unit": "($/bbl)", "source_id": "t"}
+    assert rows[4]["series_id"] == "pink.natural_gas_us" and rows[4]["value"] == 2.1 and rows[4]["unit"] == "($/mmbtu)"
+
+
 def test_gdelt1_loader_filters_countries(tmp_path):
     row = ["1"] * 58
     row[1], row[7], row[17], row[26], row[28], row[32], row[57] = "19960305", "CH", "US", "190", "-10.0", "-2.5", "http://x/a"

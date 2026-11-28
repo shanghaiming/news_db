@@ -463,17 +463,16 @@ sources:
     layer: D
     transport: bulk_file
     target: series
-    loader: wide_to_long
+    loader: pink_sheet
     cadence: monthly
     start_date: 1996-01-01
     params:
       # the direct link rotates with each quarterly CMO edition; resolve it from the landing page
       files: {monthly: "page:https://www.worldbank.org/en/research/commodity-markets"}
       page_pattern: CMO-Historical-Data-Monthly.xlsx
-      id_cols: [date]
+      sheet: Monthly Prices
       prefix: pink
       freq: monthly
-      unit: USD
   - id: fred-fx
     layer: D
     transport: api
