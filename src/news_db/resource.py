@@ -38,9 +38,18 @@ def check(need_ram_gb: float = 0.0, need_vram_gb: float = 0.0) -> None:
         raise ResourceError(f"free VRAM {vram:.1f} GB below required {need_vram_gb:.1f} GB")
 
 
-def duck_connect() -> duckdb.DuckDBPyConnection:
+def duck_connect(retries: int = 4) -> duckdb.DuckDBPyConnection:
+    """Connect with retry: parallel month workers hold the file lock in short bursts."""
+    import time
     config.DUCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(str(config.DUCK_FILE))
+    for attempt in range(retries):
+        try:
+            con = duckdb.connect(str(config.DUCK_FILE))
+            break
+        except duckdb.IOException:
+            if attempt == retries - 1:
+                raise
+            time.sleep(2 ** attempt + 1)
     con.execute(f"SET memory_limit='{config.DUCK_MEMORY}'")
     con.execute(f"SET threads={config.DUCK_THREADS}")
     con.execute("SET preserve_insertion_order=false")
