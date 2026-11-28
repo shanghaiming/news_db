@@ -44,6 +44,7 @@ def duck_connect() -> duckdb.DuckDBPyConnection:
     con.execute(f"SET memory_limit='{config.DUCK_MEMORY}'")
     con.execute(f"SET threads={config.DUCK_THREADS}")
     con.execute("SET preserve_insertion_order=false")
+    con.execute("SET TimeZone='UTC'")   # naive TIMESTAMP columns read/write in UTC regardless of the host zone
     return con
 
 

@@ -200,6 +200,7 @@ def duck_connect() -> duckdb.DuckDBPyConnection:
     con.execute(f"SET memory_limit='{config.DUCK_MEMORY}'")
     con.execute(f"SET threads={config.DUCK_THREADS}")
     con.execute("SET preserve_insertion_order=false")
+    con.execute("SET TimeZone='UTC'")   # naive TIMESTAMP columns read/write in UTC regardless of the host zone
     return con
 
 
@@ -1864,7 +1865,10 @@ def _parse_date(s, default):
 
 def get_watermark(source_id: str) -> dict:
     rows = io.query_duck("watermarks", f"source_id = '{source_id}'")
-    return rows[0] if rows else {"source_id": source_id, "last_success_at": None, "last_published_at": None, "cursor": None}
+    wm = rows[0] if rows else {"source_id": source_id, "last_success_at": None, "last_published_at": None, "cursor": None}
+    for k in ("last_success_at", "last_published_at"):
+        wm[k] = io.to_utc(wm.get(k))   # DuckDB TIMESTAMP comes back naive UTC; make it aware
+    return wm
 
 
 def set_watermark(source_id: str, **fields) -> None:
