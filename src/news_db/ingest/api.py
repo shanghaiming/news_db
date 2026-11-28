@@ -102,15 +102,17 @@ def eia(source, since, until, client=None):
     c = client or PoliteClient()
     try:
         for route in source.params["routes"]:
-            r = c.get(f"https://api.eia.gov/v2/{route['path']}/data", params={
-                "api_key": _key(source), "frequency": source.params["freq"], "data[0]": "value",
-                "start": since.strftime("%Y-%m"), "end": until.strftime("%Y-%m"),
-                "facets[series][]": ",".join(route["series"])})
+            freq = route.get("freq", source.params["freq"])
+            fmt = "%Y-%m-%d" if freq == "weekly" else "%Y-%m"
+            params = [("api_key", _key(source)), ("frequency", freq), ("data[0]", "value"),
+                      ("start", since.strftime(fmt)), ("end", until.strftime(fmt))]
+            params += [("facets[series][]", s) for s in route["series"]]   # v2 wants one facet param per value
+            r = c.get(f"https://api.eia.gov/v2/{route['path']}/data", params=params)
             r.raise_for_status()
             for d in r.json()["response"]["data"]:
                 if d.get("value") is None:
                     continue
-                yield _series(f"eia.{re.sub(r'[^A-Za-z0-9]+', '_', route['path'])}.{d['series']}", source.params["freq"],
+                yield _series(f"eia.{re.sub(r'[^A-Za-z0-9]+', '_', route['path'])}.{d['series']}", freq,
                               _period(str(d["period"])), float(d["value"]), source, d.get("units"))
     finally:
         if client is None:

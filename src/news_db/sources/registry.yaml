@@ -528,9 +528,9 @@ sources:
     env_key: EIA_API_KEY
     params:
       routes:
-        - {path: petroleum/stoc/wceus, series: [WCESTUS1]}
-        - {path: natural-gas/sto/nus, series: [NUS2NUS2]}
-        - {path: coal/prod/sum, series: [CISPUS]}
+        # v2 route/frequency/series ids verified live 2026-11-28 (coal aggregate is annual-only in v2, dropped)
+        - {path: petroleum/stoc/wstk, series: [WCESTUS1], freq: weekly}
+        - {path: natural-gas/stor/wkly, series: [NW2_EPG0_SWO_R48_BCF], freq: weekly}
       freq: monthly
   - id: scfi
     layer: D
