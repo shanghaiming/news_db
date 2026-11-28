@@ -7,13 +7,14 @@ sources:
     loader: gdelt1
     cadence: yearly
     start_date: 1996-01-01
-    end_date: 2015-01-31
+    end_date: 2012-12-31   # GDELT 1.0 archives stop here; 2015+ is covered by gdelt2-agg
     params:
       countries: [USA, CHN, JPN, DEU, GBR, FRA, ITA, ESP, NLD, BEL, POL, AUT, CHE, SWE, NOR, FIN, DNK, IRL]
       files:
         yearly: "http://data.gdeltproject.org/events/{year}.zip"
-        yearly_until: 2012
-        daily: "http://data.gdeltproject.org/events/{date:%Y%m%d}.export.CSV.zip"
+        yearly_until: 2005   # yearly archives stop at 2005; 2006-2012 are monthly YYYYMM.zip
+        monthly: "http://data.gdeltproject.org/events/{month}.zip"
+        monthly_since: "2006-01"
   - id: gdelt2-agg
     layer: A
     transport: bigquery

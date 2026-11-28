@@ -29,6 +29,16 @@ def file_urls(source, since: dt.date, until: dt.date, client=None) -> list[str]:
         last_year = int(files.get("yearly_until", until.year))
         for y in range(since.year, min(until.year, last_year) + 1):
             urls.append(files["yearly"].format(year=y))
+    if "monthly" in files and not str(files["monthly"]).startswith("page:"):
+        since_m = files.get("monthly_since")
+        if since_m:
+            y, mo = map(int, since_m.split("-"))
+            if (y, mo) > (since.year, since.month):
+                since = dt.date(y, mo, 1)
+        m = (since.year, since.month)
+        for _ in range(12 * (until.year - since.year) + until.month - since.month + 1):
+            urls.append(files["monthly"].format(month=f"{m[0]}{m[1]:02d}"))
+            m = (m[0] + m[1] // 12, m[1] % 12 + 1)
     if "daily" in files:
         d = max(since, dt.date(int(files.get("yearly_until", 0)) + 1, 1, 1))
         while d <= until:
@@ -36,7 +46,7 @@ def file_urls(source, since: dt.date, until: dt.date, client=None) -> list[str]:
             d += dt.timedelta(days=1)
     # any other single-file spec key ("monthly", "one_shot", …) is a plain URL
     for name, spec in files.items():
-        if name not in ("yearly", "daily", "yearly_until") and isinstance(spec, str) and not spec.startswith("page:"):
+        if name not in ("yearly", "monthly", "daily", "yearly_until", "monthly_since") and isinstance(spec, str) and not spec.startswith("page:"):
             urls.append(spec)
     return list(dict.fromkeys(urls))
 
