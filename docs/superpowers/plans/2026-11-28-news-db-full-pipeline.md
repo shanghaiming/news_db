@@ -2369,7 +2369,7 @@ GROUP BY 1,2,3,4
 def rows_to_coded(rows):
     for r in rows:
         yield loaders._coded(
-            source_event_id=io.hid("gdelt2", r["event_date"], r["actor_country"], r["action_country"], r["event_code"]),
+            source_event_id="gdelt2:" + io.hid("gdelt2", r["event_date"], r["actor_country"], r["action_country"], r["event_code"]),
             scheme="gdelt2", event_date=r["event_date"].isoformat(), actor_country=loaders.cameo(r["actor_country"] or ""),
             action_country=loaders.cameo(r["action_country"] or ""), event_code=r["event_code"], event_label=None,
             goldstein=float(r["goldstein"] or 0), tone=float(r["tone"] or 0), mentions=int(r["mentions"] or 0),
@@ -2387,7 +2387,10 @@ def fetch(source, since, until, client=None):
 
 
 def _config(countries):
-    from google.cloud.bigquery import QueryJobConfig, ArrayQueryParameter
+    try:
+        from google.cloud.bigquery import ArrayQueryParameter, QueryJobConfig
+    except ImportError:   # library not installed (tests inject a fake client)
+        return None
     return QueryJobConfig(query_parameters=[ArrayQueryParameter("countries", "STRING", countries)])
 ```
 

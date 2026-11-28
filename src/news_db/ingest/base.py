@@ -1,11 +1,11 @@
 import datetime as dt
 import logging
 from news_db import registry, resource
-from news_db.ingest import api, bulk_file
+from news_db.ingest import api, bigquery, bulk_file
 from news_db.store import io
 
 log = logging.getLogger("news_db.ingest")
-TRANSPORTS = {"bulk_file": bulk_file.fetch, "api": api.fetch}
+TRANSPORTS = {"bulk_file": bulk_file.fetch, "api": api.fetch, "bigquery": bigquery.fetch}
 TARGET_TABLES = {"events_coded", "series"}
 
 
