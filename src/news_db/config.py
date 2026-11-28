@@ -15,8 +15,9 @@ USER_AGENT = "news_db/0.1 (personal research; contact 1451264383@qq.com)"
 RATE_LIMIT = 2.0
 # data.commoncrawl.org/robots.txt disallows crawlers but explicitly welcomes HTTPS data downloads
 ROBOTS_EXEMPT_HOSTS = frozenset({"data.commoncrawl.org"})
-# CloudFront is ~40x faster directly than through the local proxy (measured 9 MB/s vs 0.2 MB/s)
-DIRECT_HOSTS = frozenset({"data.commoncrawl.org"})
+# CloudFront direct beats the local proxy UNLESS the IP is rate-limited (503): NEWS_DB_DIRECT_HOSTS=""
+# routes those hosts through the proxy instead
+DIRECT_HOSTS = frozenset(h for h in os.environ.get("NEWS_DB_DIRECT_HOSTS", "data.commoncrawl.org").split(",") if h)
 EMBED_MODEL = "BAAI/bge-m3"
 COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")

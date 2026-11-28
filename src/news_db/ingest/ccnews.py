@@ -1,6 +1,7 @@
 import datetime as dt
 import gzip
 import logging
+import time
 from urllib.parse import urlparse
 import httpx
 import trafilatura
@@ -18,6 +19,7 @@ FIRST_MONTH = (2016, 8)
 DONE_FILE = "ccnews_done.txt"   # under config.RUNS: WARC URLs fully streamed, so an interrupted run resumes after them
 FLUSH_EVERY = 12                # WARC files (~12 GB) between a durable flush and the done-marker that follows it
 ATTEMPTS = 3
+FILE_DEADLINE = 1200            # throttled servers can trickle a connection past the read timeout; abort instead
 
 
 def months_between(since: dt.date, until: dt.date):
@@ -122,10 +124,13 @@ def _mark_done(urls: list[str]) -> None:
 
 def _file_rows(c, url: str, domain_map: dict):
     for attempt in range(ATTEMPTS):
+        started = time.monotonic()
         try:
             with c.stream(url) as r:
                 r.raise_for_status()
                 for outlet, uri, date, body in iter_records(r.iter_bytes(chunk_size=1 << 20), domain_map):
+                    if time.monotonic() - started > FILE_DEADLINE:
+                        raise httpx.ReadError(f"file exceeded {FILE_DEADLINE}s")
                     row = to_row(outlet, uri, date, body)
                     if row:
                         yield row
