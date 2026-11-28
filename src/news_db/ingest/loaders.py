@@ -126,6 +126,7 @@ def wide_to_long(path: Path, source):
         header = next(csv.reader(_open_text(path)))
         it = csv.DictReader(_open_text(path), fieldnames=header)
         it = (r for r in it)
+        next(it)   # DictReader replays the header line because we re-opened the file
     cols = {h.lower(): h for h in header}
     value_cols = [c.lower() for c in p["value_cols"]] if p.get("value_cols") else [h.lower() for h in header if h.lower() not in id_cols]
     for raw in it:
@@ -152,8 +153,10 @@ def _obs_date(keys: dict) -> str | None:
     s = str(y)
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return s
-    m = keys.get("month") or 12
-    return f"{int(s)}-{int(m):02d}-01"
+    try:
+        return f"{int(float(s))}-{int(float(keys.get('month') or 12)):02d}-01"
+    except (TypeError, ValueError):
+        return None   # notes rows and other non-date keys are skipped by the caller
 
 
 def pink_sheet(path: Path, source):

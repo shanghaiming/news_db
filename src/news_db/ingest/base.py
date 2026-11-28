@@ -1,6 +1,6 @@
 import datetime as dt
 import logging
-from news_db import registry, resource
+from news_db import config, registry, resource
 from news_db.ingest import api, bigquery, bulk_file, ccnews, site_archive
 from news_db.store import io
 
@@ -59,7 +59,9 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
     if src.params.get("robots_blocked"):
         return _finish(run_id, source_id, started, 0, "blocked", "site robots.txt forbids crawling; needs a wayback transport")
     if src.params.get("blocked"):
-        return _finish(run_id, source_id, started, 0, "blocked", str(src.params["blocked"]))
+        local = list(config.RAW_DL.glob(f"{source_id}/{src.params['local_dir']}")) if src.params.get("local_dir") else []
+        if not local:
+            return _finish(run_id, source_id, started, 0, "blocked", str(src.params["blocked"]))
     if until_d < since_d:
         return _finish(run_id, source_id, started, 0, "success", None)
     try:

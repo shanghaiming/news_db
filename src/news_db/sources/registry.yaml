@@ -32,6 +32,10 @@ sources:
     start_date: 1996-01-01
     end_date: 2020-03-31
     params:
+      # weekly exports (1994-2023) live in dataverse doi:10.7910/DVN/28075; bulk-download them via the
+      # dataverse UI into data/_downloads/icews/ (about 1200 zips, 1.2 GB) and the loader picks them up
+      blocked: "bulk-download the weekly zips from dataverse doi:10.7910/DVN/28075 into data/_downloads/icews/"
+      local_dir: "*.zip"
       files: {yearly: "https://dataverse.harvard.edu/api/access/datafile/:persistentId?persistentId=doi:10.7910/DVN/28075/&year={year}"}
       countries: [CHN, USA, JPN, DEU, GBR, FRA, ITA, ESP, NLD, BEL, POL, AUT, CHE, SWE, NOR, FIN, DNK, IRL, RUS]
   - id: gta
@@ -62,6 +66,7 @@ sources:
     start_date: 1996-01-01
     params:
       blocked: "v-dem.net downloads need a login; save Country_Level_V-Dem_Core.csv into data/_downloads/vdem/"
+      local_dir: "*.csv"
       files: {yearly: "https://v-dem.net/media/datasets/the_v-dem_dataset/country/Country_Level_V-Dem_Core.csv"}
       id_cols: [country_id, country_name, year]
       iso_col: country_id
@@ -96,7 +101,7 @@ sources:
       iso_col: ccode
       prefix: reign
       freq: monthly
-      value_cols: [age, tenure, months_in_office, coup_capt, attempted_coup, protest]
+      value_cols: [age, tenure_months, couprisk]
   - id: epu
     layer: A
     transport: bulk_file
@@ -119,6 +124,7 @@ sources:
     start_date: 1996-01-01
     params:
       blocked: "GSDB downloads move between unibo/globalsanctionsdatabase.com; save the xlsx into data/_downloads/gsdb/"
+      local_dir: "*.xlsx"
       files: {yearly: "https://sites.tcdn.unibo.it/gsdb/wp-content/uploads/2024/06/GSDB dataset_V2024.xlsx"}
 
   # ---------- B layer: narrative panel ----------

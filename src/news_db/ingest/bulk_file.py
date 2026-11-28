@@ -34,7 +34,11 @@ def file_urls(source, since: dt.date, until: dt.date, client=None) -> list[str]:
         while d <= until:
             urls.append(files["daily"].format(date=d))
             d += dt.timedelta(days=1)
-    return urls
+    # any other single-file spec key ("monthly", "one_shot", …) is a plain URL
+    for name, spec in files.items():
+        if name not in ("yearly", "daily", "yearly_until") and isinstance(spec, str) and not spec.startswith("page:"):
+            urls.append(spec)
+    return list(dict.fromkeys(urls))
 
 
 def _unzip_if_needed(path: Path) -> Path:
@@ -50,6 +54,12 @@ def _unzip_if_needed(path: Path) -> Path:
 def fetch(source, since: dt.date, until: dt.date):
     client = PoliteClient()
     try:
+        local = source.params.get("local_dir")
+        if local:
+            d = RAW_DL / source.id
+            for f in sorted(d.glob(local)):
+                yield from loaders.LOADERS[source.loader](_unzip_if_needed(f), source)
+            return
         for url in file_urls(source, since, until, client=client):
             dest = RAW_DL / source.id / url.rsplit("/", 1)[-1]
             client.download(url, dest)
