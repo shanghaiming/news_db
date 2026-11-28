@@ -1,0 +1,535 @@
+sources:
+  # ---------- A layer: coded events and indices ----------
+  - id: gdelt1-events
+    layer: A
+    transport: bulk_file
+    target: events_coded
+    loader: gdelt1
+    cadence: yearly
+    start_date: 1996-01-01
+    end_date: 2015-01-31
+    params:
+      countries: [USA, CHN, JPN, DEU, GBR, FRA, ITA, ESP, NLD, BEL, POL, AUT, CHE, SWE, NOR, FIN, DNK, IRL]
+      files:
+        yearly: "http://data.gdeltproject.org/events/{year}.zip"
+        yearly_until: 2012
+        daily: "http://data.gdeltproject.org/events/{date:%Y%m%d}.export.CSV.zip"
+  - id: gdelt2-agg
+    layer: A
+    transport: bigquery
+    target: events_coded
+    loader: gdelt2
+    cadence: monthly
+    start_date: 2015-02-01
+    params:
+      countries: [US, CH, JA, GM, UK, FR, IT, SP, NE, BE, PO, AU, SZ, SW, NO, FI, DK, IE, EU]
+  - id: icews
+    layer: A
+    transport: bulk_file
+    target: events_coded
+    loader: icews
+    cadence: yearly
+    start_date: 1996-01-01
+    end_date: 2020-03-31
+    params:
+      files: {yearly: "https://dataverse.harvard.edu/api/access/datafile/:persistentId?persistentId=doi:10.7910/DVN/28075/&year={year}"}
+      countries: [CHN, USA, JPN, DEU, GBR, FRA, ITA, ESP, NLD, BEL, POL, AUT, CHE, SWE, NOR, FIN, DNK, IRL, RUS]
+  - id: gta
+    layer: A
+    transport: bulk_file
+    target: events_coded
+    loader: gta
+    cadence: monthly
+    start_date: 2008-11-01
+    params:
+      files: {yearly: "https://www.globaltradealert.org/downloads/{year}.csv"}
+      columns: {id: intervention id, date: date announced, implementer: implementing jurisdiction, affected: affected jurisdiction, measure: measure type, sector: affected sector, title: title, url: url}
+  - id: ucdp-ged
+    layer: A
+    transport: bulk_file
+    target: events_coded
+    loader: ucdp
+    cadence: yearly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://ucdp.uu.se/downloads/caled/ged201-csv.zip"}
+  - id: vdem
+    layer: A
+    transport: bulk_file
+    target: series
+    loader: wide_to_long
+    cadence: yearly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://v-dem.net/media/datasets/the_v-dem_dataset/country/Country_Level_V-Dem_Core.csv"}
+      id_cols: [country_id, country_name, year]
+      iso_col: country_id
+      prefix: vdem
+      freq: yearly
+      value_cols: [v2x_polyarchy, v2x_civlib, v2x_rule, v2x_exclusion, v2x_gender, v2clphyct, v2cseeorgs]
+  - id: dpi
+    layer: A
+    transport: bulk_file
+    target: series
+    loader: wide_to_long
+    cadence: yearly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://raw.githubusercontent.com/ericdramos/dpi/main/DPI2020.csv"}
+      id_cols: [countryname, ifscode, year]
+      iso_col: ifscode
+      prefix: dpi
+      freq: yearly
+      value_cols: [execrnd, govfrac, stexhogl, oppmgt, fraud, ststrict]
+  - id: reign
+    layer: A
+    transport: bulk_file
+    target: series
+    loader: wide_to_long
+    cadence: monthly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://raw.githubusercontent.com/OEFData/REIGN/master/REIGN_YYYYMM.csv"}
+      id_cols: [ccode, leader, year, month]
+      iso_col: ccode
+      prefix: reign
+      freq: monthly
+      value_cols: [age, tenure, months_in_office, coup_capt, attempted_coup, protest]
+  - id: epu
+    layer: A
+    transport: bulk_file
+    target: series
+    loader: wide_to_long
+    cadence: monthly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://www.policyuncertainty.com/media/All_Daily_Policy_Data.csv"}
+      id_cols: [date]
+      prefix: epu_daily
+      freq: daily
+      value_cols: [US, China, Japan, Europe, Germany, France, UK, Italy, Spain]
+  - id: gsdb
+    layer: A
+    transport: bulk_file
+    target: events_coded
+    loader: gsdb
+    cadence: yearly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://sites.tcdn.unibo.it/gsdb/wp-content/uploads/2024/06/GSDB dataset_V2024.xlsx"}
+
+  # ---------- B layer: narrative panel ----------
+  - id: guardian
+    layer: B
+    transport: api
+    api: guardian
+    region: UK
+    lang: en
+    cadence: weekly
+    start_date: 1999-01-01
+    rate: 1.0
+    daily_quota: 480
+    env_key: GUARDIAN_API_KEY
+    params:
+      tag: "world|business|environment|politics|global-development|economy|china|japan|europe-news|us-news|uk-news"
+  - id: nyt
+    layer: B
+    transport: api
+    api: nyt
+    region: US
+    lang: en
+    cadence: weekly
+    start_date: 1996-01-01
+    rate: 0.15
+    env_key: NYT_API_KEY
+    params:
+      fq: 'section_name:("World" "Business" "U.S." "Politics" "Opinion" "Financial" "Energy" "Climate" "Economy" "Trade" "New York")'
+  - id: ccnews-panel
+    layer: B
+    transport: ccnews
+    region: multi
+    cadence: monthly
+    start_date: 2016-08-01
+    params:
+      domain_map:
+        theguardian.com: guardian
+        nytimes.com: nyt
+        bbc.co.uk: bbc
+        bbc.com: bbc
+        politico.com: politico
+        bbc.co.uk: bbc
+        xinhuanet.com: xinhua
+        news.cn: xinhua
+        chinadaily.com.cn: china-daily
+        caixin.com: caixin
+        scmp.com: scmp
+        globaltimes.cn: global-times
+        asia.nikkei.com: nikkei-asia
+        japantimes.co.jp: japan-times
+        mainichi.jp: mainichi-en
+        kyodonews.net: kyodo-en
+        nhk.or.jp: nhk-world
+        elpais.com: el-pais
+        zeit.de: zeit
+        spiegel.de: spiegel
+        lemonde.fr: le-monde
+        faz.net: faz
+        euractiv.com: euractiv
+        euobserver.com: euobserver
+        dw.com: dw
+        euronews.com: euronews
+  - id: peoples-daily
+    layer: B
+    transport: site_archive
+    region: CN
+    lang: zh
+    cadence: daily
+    start_date: 1996-01-01
+    params:
+      list_urls: ["http://paper.people.com.cn/rmrb/pc/layout/{date:%Y%m/%d}/node_{page:02d}.html"]
+      list_range: [1, 20]
+      item_href_re: "content_\\d+/\\d+/\\d+/content_\\d+\\.html|/content/\\d{6}/\\d{2}/content_\\d+\\.html"
+      date_from: list_url
+      title_selector: "h1, h3, .article-title"
+      body_selector: "div#articleContent, div.article, div.content, div.pic-con"
+  - id: el-pais
+    layer: B
+    transport: site_archive
+    region: EU
+    lang: es
+    cadence: monthly
+    start_date: 1996-01-01
+    end_date: 2016-07-31
+    params:
+      list_urls: ["https://elpais.com/hemeroteca/elpois/{date:%Y/%m/%d}/index.html"]
+      list_range: [1, 1]
+      item_href_re: "/\\d{4}/\\d{2}-\\d{2}/[^/]+/[^/]+\\.html"
+      date_from: list_url
+      title_selector: "h1"
+      body_selector: "div.a_c_clearfix, article.p-f"
+  - id: zeit
+    layer: B
+    transport: site_archive
+    region: EU
+    lang: de
+    cadence: monthly
+    start_date: 1996-01-01
+    end_date: 2016-07-31
+    params:
+      list_urls: ["https://www.zeit.de/index/{date:%Y-%m-%d}"]
+      list_range: [1, 1]
+      item_href_re: "/\\d{4}/\\d{2}/[^/]+"
+      date_from: list_url
+      title_selector: "h1"
+      body_selector: "article, div.article-page, div.paragraph"
+  - id: japan-times
+    layer: B
+    transport: site_archive
+    region: JP
+    lang: en
+    cadence: monthly
+    start_date: 1999-01-01
+    end_date: 2016-07-31
+    params:
+      list_urls: ["https://www.japantimes.co.jp/news/{date:%Y/%m/%d}/"]
+      list_range: [1, 1]
+      item_href_re: "/news/\\d{4}/\\d{2}/\\d{2}/[^/]+/"
+      date_from: list_url
+      title_selector: "h1"
+      body_selector: "div.article-main, article"
+
+  # ---------- C layer: official texts ----------
+  - id: cn-pboc
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["http://www.pbc.gov.cn/goutongjiaoliu/113456/113469/index.html", "http://www.pbc.gov.cn/zhengcehuobisi/125207/125227/125957/index.html"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span, em"
+      body_selector: "div.content, div.xxgk_content, td.detail"
+      agency: PBoC
+      country: CHN
+      doc_type_map: {"index.html": statement, "zhengcehuobisi": statement, "goutongjiaoliu": presser}
+  - id: cn-nbs
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["https://www.stats.gov.cn/sj/zxfb/", "https://www.stats.gov.cn/sj/sjjd/"]
+      list_range: [1, 1]
+      item_selector: "ul.listContent li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span"
+      body_selector: "div.TRS_Editor, div.pages_content, div.detail"
+      agency: NBS
+      country: CHN
+      doc_type_map: {zxfb: release, sjjd: release}
+      scheduled: true
+      release_series_map: {"居民消费价格": cn_cpi, "工业生产者": cn_ppi, "采购经理指数|PMI": cn_pmi, "规模以上工业": cn_ip, "社会消费品零售": cn_retail, "固定资产投资": cn_fai, "国内生产总值|GDP": cn_gdp}
+  - id: cn-gacc
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["http://www.customs.gov.cn/customs/302249/302274/302277/index.html"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span"
+      body_selector: "div.content, div.TRS_Editor, div.detail"
+      agency: GACC
+      country: CHN
+      doc_type_map: {index: release}
+      scheduled: true
+      release_series_map: {"进出口": cn_trade}
+  - id: cn-mof
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["http://www.mof.gov.cn/zhengwuxinxi/caizhengxinwen/", "http://www.mof.gov.cn/gkml/caizhengshuju/"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span"
+      body_selector: "div.content, div.TRS_Editor, div.detail"
+      agency: MOF
+      country: CHN
+      doc_type_map: {caizhengxinwen: statement, caizhengshuju: release}
+  - id: cn-ndrc
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["https://www.ndrc.gov.cn/xwdt/xwfb/", "https://www.ndrc.gov.cn/xxgk/zcfb/"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span"
+      body_selector: "div.content, div.TRS_Editor, div.detail"
+      agency: NDRC
+      country: CHN
+      doc_type_map: {xwfb: presser, zcfb: notice}
+  - id: cn-mofcom
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["http://www.mofcom.gov.cn/xwfb/xwfyrth/", "http://www.mofcom.gov.cn/article/xwfb/xwfyzj/"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span"
+      body_selector: "div.content, div.TRS_Editor, div.detail"
+      agency: MOFCOM
+      country: CHN
+      doc_type_map: {xwfyrth: presser, xwfyzj: statement}
+  - id: cn-mee
+    layer: C
+    transport: site_archive
+    kind: official
+    region: CN
+    lang: zh
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["https://www.mee.gov.cn/ywdt/xwfb/", "https://www.mee.gov.cn/ywdt/dfnews/"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, div.list li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span"
+      body_selector: "div.content, div.TRS_Editor, div.detail"
+      agency: MEE
+      country: CHN
+      doc_type_map: {xwfb: notice, dfnews: statement}
+  - id: us-fed
+    layer: C
+    transport: site_archive
+    kind: official
+    region: US
+    lang: en
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["https://www.federalreserve.gov/newsevents/pressreleases.htm", "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"]
+      list_range: [1, 1]
+      item_selector: "div.panel-prefilter li, div.fomc-meeting__month li, ul.list-unstyled li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "time, .panel__time"
+      body_selector: "div.col-xs-12.col-sm-8.col-md-8, article, div.panel-prefilter"
+      agency: Fed
+      country: USA
+      doc_type_map: {pressreleases: statement, fomccalendars: minutes, minutes: minutes}
+      scheduled: true
+      release_series_map: {"FOMC statement": fomc_statement, "minutes": fomc_minutes}
+  - id: us-treasury
+    layer: C
+    transport: site_archive
+    kind: official
+    region: US
+    lang: en
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["https://home.treasury.gov/news/press-releases"]
+      list_range: [1, 1]
+      item_selector: "div.views-row, li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "time, span.date"
+      body_selector: "div.field--name-field-detailed-summary, div.field--name-body, article"
+      agency: Treasury
+      country: USA
+      doc_type_map: {press-releases: statement}
+  - id: jp-boj
+    layer: C
+    transport: site_archive
+    kind: official
+    region: JP
+    lang: en
+    cadence: weekly
+    start_date: 1996-01-01
+    params:
+      list_urls: ["https://www.boj.or.jp/en/announcements/index.htm"]
+      list_range: [1, 1]
+      item_selector: "ul.list li, dl.whatsnew li, li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span, time"
+      body_selector: "div.contents, div.main-contents, article"
+      agency: BOJ
+      country: JPN
+      doc_type_map: {announcements: statement, "minutes": minutes, "outlook": statement}
+      scheduled: true
+  - id: eu-ecb
+    layer: C
+    transport: site_archive
+    kind: official
+    region: EU
+    lang: en
+    cadence: weekly
+    start_date: 1999-01-01
+    params:
+      list_urls: ["https://www.ecb.europa.eu/press/pr/html/index.en.html", "https://www.ecb.europa.eu/press/govc/pr/mpr/html/index.en.html"]
+      list_range: [1, 1]
+      item_selector: "dl.definitions dt, li"
+      link_selector: "a"
+      title_selector: "a"
+      date_selector: "span.date, time"
+      body_selector: "div.main, article, div.section"
+      agency: ECB
+      country: EUU
+      doc_type_map: {press: statement, "govc": minutes}
+      scheduled: true
+
+  # ---------- D layer: series ----------
+  - id: pink-sheet
+    layer: D
+    transport: bulk_file
+    target: series
+    loader: wide_to_long
+    cadence: monthly
+    start_date: 1996-01-01
+    params:
+      files: {yearly: "https://thedocs.worldbank.org/en/doc/5d903e848db1d1b83e0ec8f743e55570-0350012021/related/CMO-Historical-Data-Monthly.xlsx"}
+      id_cols: [date]
+      prefix: pink
+      freq: monthly
+      unit: USD
+  - id: fred-fx
+    layer: D
+    transport: api
+    api: fred
+    target: series
+    cadence: monthly
+    start_date: 1996-01-01
+    env_key: FRED_API_KEY
+    params: {series: [DEXCHUS, DEXJPUS, DEXUSEU, DEXUSUK, DEXCAUS, DEXSFUS], freq: daily}
+  - id: fred-rates
+    layer: D
+    transport: api
+    api: fred
+    target: series
+    cadence: monthly
+    start_date: 1996-01-01
+    env_key: FRED_API_KEY
+    params: {series: [DFF, DGS2, DGS10, T10Y2Y, T5YIE], freq: daily}
+  - id: fred-commodities
+    layer: D
+    transport: api
+    api: fred
+    target: series
+    cadence: monthly
+    start_date: 1996-01-01
+    env_key: FRED_API_KEY
+    params: {series: [DCOILBRENTEU, DCOILWTICO, DPNGASUSUSDM, DHOILNYH], freq: daily}
+  - id: eia
+    layer: D
+    transport: api
+    api: eia
+    target: series
+    cadence: monthly
+    start_date: 1996-01-01
+    env_key: EIA_API_KEY
+    params:
+      routes: [petroleum/stoc/wceus, natural-gas/sto/nus, coal/prod/sum, electricity/retail-sales]
+      freq: monthly
+  - id: scfi
+    layer: D
+    transport: site_archive
+    kind: series
+    cadence: weekly
+    start_date: 2002-01-01
+    params:
+      list_urls: ["https://en.sse.net.cn/indices/scfinew.jsp"]
+      list_range: [1, 1]
+      item_selector: "table tr"
+      link_selector: "a"
+      title_selector: "td:nth-child(1)"
+      date_selector: "td:nth-child(2)"
+      body_selector: "table"
+      series_id: scfi
+      freq: weekly
+  - id: comtrade
+    layer: D
+    transport: api
+    api: comtrade
+    target: series
+    cadence: yearly
+    start_date: 1996-01-01
+    params: {reporters: [156, 842, 392, 380], partners: [0], freq: A}

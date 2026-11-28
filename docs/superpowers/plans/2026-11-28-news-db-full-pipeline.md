@@ -359,6 +359,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.store'`
 
 `src/news_db/store/schema.py`:
 ```python
+from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 from news_db import config
@@ -413,16 +414,13 @@ DUCK_TABLES = {
 }
 
 
-def dir_layout(data_dir):
-    from pathlib import Path
-    names = {"raw": "raw", "articles": "articles", "article_scores": "article_scores", "coarse": "coarse",
-             "official_docs": "official_docs", "events_coded": "events_coded", "events_extracted": "events_extracted",
-             "series": "series", "release_calendar": "release_calendar"}
-    return {k: Path(data_dir) / v for k, v in names.items()}
+def dir_layout(data_dir) -> dict[str, Path]:
+    return {name: Path(data_dir) / name for name in TABLES}
 
 
 def init_store() -> None:
     config.DATA.mkdir(parents=True, exist_ok=True)
+    config.RUNS.mkdir(parents=True, exist_ok=True)
     for d in config.PARQUET_DIRS.values():
         d.mkdir(parents=True, exist_ok=True)
     for name, sch in TABLES.items():
@@ -432,7 +430,7 @@ def init_store() -> None:
     con = resource_duck()
     for name in TABLES:
         pattern = (config.PARQUET_DIRS[name] / "**" / "*.parquet").as_posix()
-        con.execute(f"CREATE OR REPLACE VIEW {name} AS SELECT * FROM read_parquet('{pattern}', union_by_name=true)")
+        con.execute(f"CREATE OR REPLACE VIEW {name} AS SELECT * FROM read_parquet('{pattern}', union_by_name=true, hive_partitioning=false)")
     con.execute("CREATE OR REPLACE VIEW articles_v AS SELECT a.*, s.rule_score, s.rule_hits, s.sub_topic_emb, s.max_sim, s.relevant_score, s.stage FROM articles a LEFT JOIN (" + io.latest("article_scores", "article_id") + ") s USING (article_id)")
     con.execute("CREATE OR REPLACE VIEW coarse_v AS SELECT * FROM (" + io.latest("coarse", "article_id") + ")")
     for ddl in DUCK_TABLES.values():
