@@ -15,6 +15,7 @@ done
 
 worker() {
   local id=$1
+  sleep $((id * 20))   # stagger startup so the 6 workers don't race on the DuckDB lock at once
   local i=0
   for entry in "${months[@]}"; do
     i=$((i+1)); [ $((i % N)) -ne "$id" ] && continue
@@ -29,4 +30,22 @@ worker() {
 
 for id in $(seq 0 $((N-1))); do worker "$id" & done
 wait
+
+# cleanup rounds: a FAILED marker means the month's latest attempt failed (logs are overwritten
+# each run); per-file resume makes reruns cheap, so retry up to 3 rounds
+for round in 1 2 3; do
+  mapfile -t failed < <(grep -l "^FAILED ccnews-" data/runs/logs/bf-ccnews-*.log 2>/dev/null | sed 's/.*bf-ccnews-//; s/\.log//' || true)
+  [ ${#failed[@]} -eq 0 ] && break
+  echo "=== cleanup round $round: ${failed[*]} $(date +%H:%M:%S)"
+  i=0
+  for m in "${failed[@]}"; do
+    y=${m:0:4}; mm=${m:5:2}
+    ( sleep $(( (i % N) * 20 ))
+      last=$(date -d "$y-$mm-01 +1 month -1 day" +%Y-%m-%d)
+      nice -n 10 uv run --extra ml news_db backfill --source ccnews-panel --since "$y-$mm-01" --until "$last" \
+        > "data/runs/logs/bf-ccnews-$y-$mm.log" 2>&1 || echo "FAILED ccnews-$y-$mm" ) &
+    i=$((i+1))
+  done
+  wait
+done
 echo "ALL CC-NEWS DONE $(date)"
