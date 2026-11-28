@@ -29,6 +29,34 @@ def test_robots_denied():
         c.get("https://a.test/private/1")
 
 
+def test_robots_exempt_host(monkeypatch, tmp_path):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /")
+        return httpx.Response(200, text="x")
+    monkeypatch.setattr(http, "RUNS", tmp_path)
+    c = _client(handler)
+    assert c.get("https://data.commoncrawl.org/crawl-data/x").text == "x"
+    with pytest.raises(httpx.HTTPError):
+        c.get("https://other.test/x")
+
+
+def test_direct_hosts_bypass_proxy(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:2")
+    made = []
+    class FakeClient:
+        def __init__(self, **kw):
+            made.append(kw)
+        def close(self):
+            pass
+    monkeypatch.setattr(http.httpx, "Client", FakeClient)
+    c = http.PoliteClient(rate=1000.0)
+    c._client_for("https://data.commoncrawl.org/x"); c._client_for("https://a.test/x")
+    assert [m.get("proxy") for m in made] == ["http://127.0.0.1:2", None]
+    c._client_for("https://data.commoncrawl.org/y")
+    assert len(made) == 2
+
+
 def test_daily_quota(monkeypatch, tmp_path):
     def handler(request):
         return httpx.Response(200, text="x")

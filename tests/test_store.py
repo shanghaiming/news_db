@@ -37,6 +37,17 @@ def test_write_read_dedupe_latest(store):
     assert len(got) == 1 and got[0]["stage"] == "embedded"
 
 
+def test_write_table_flush_sentinel(store):
+    t = dt.datetime(2024, 3, 5, tzinfo=dt.timezone.utc)
+    def row(i):
+        return {"article_id": f"a{i}", "source_id": "guardian", "url": f"https://x/{i}", "title": "T", "lead": None,
+                "body": None, "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": f"r{i}"}
+    assert io.write_table("articles", [row(1), io.FLUSH, row(2), io.FLUSH, row(3)]) == 3
+    parts = list((config.PARQUET_DIRS["articles"] / "y=2024" / "m=03").glob("*.parquet"))
+    assert len(parts) == 3
+    assert sorted(r["article_id"] for r in io.read_table("articles")) == ["a1", "a2", "a3"]
+
+
 def test_upsert_duck(store):
     io.upsert_duck("watermarks", [{"source_id": "guardian", "last_success_at": None, "last_published_at": None, "cursor": "c1"}], pk="source_id")
     io.upsert_duck("watermarks", [{"source_id": "guardian", "last_success_at": None, "last_published_at": None, "cursor": "c2"}], pk="source_id")

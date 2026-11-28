@@ -1,11 +1,11 @@
 import datetime as dt
 import logging
 from news_db import registry, resource
-from news_db.ingest import api, bigquery, bulk_file, site_archive
+from news_db.ingest import api, bigquery, bulk_file, ccnews, site_archive
 from news_db.store import io
 
 log = logging.getLogger("news_db.ingest")
-TRANSPORTS = {"bulk_file": bulk_file.fetch, "api": api.fetch, "bigquery": bigquery.fetch, "site_archive": site_archive.fetch}
+TRANSPORTS = {"bulk_file": bulk_file.fetch, "api": api.fetch, "bigquery": bigquery.fetch, "site_archive": site_archive.fetch, "ccnews": ccnews.fetch}
 TARGET_TABLES = {"events_coded", "series"}
 
 
@@ -62,7 +62,7 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
         rows = route_rows(src, TRANSPORTS[src.transport](src, since_d, until_d))
         table = src.target if src.target in TARGET_TABLES else "raw"
         n = io.write_table(table, rows)
-        max_pub = _max_published(table, source_id)
+        max_pub = until_d if src.transport == "ccnews" else _max_published(table, source_id)
         set_watermark(source_id, last_success_at=io.now_utc(), last_published_at=max_pub or until_d, cursor=None)
         return _finish(run_id, source_id, started, n, "success", None, max_pub=max_pub, since=since_d.isoformat(), until=until_d.isoformat())
     except Exception as e:  # noqa: BLE001

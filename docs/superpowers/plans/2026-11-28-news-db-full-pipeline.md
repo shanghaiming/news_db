@@ -136,6 +136,10 @@ MIN_FREE_RAM_GB = float(os.environ.get("NEWS_DB_MIN_FREE_RAM_GB", "6"))
 MIN_FREE_VRAM_GB = float(os.environ.get("NEWS_DB_MIN_FREE_VRAM_GB", "3.5"))
 USER_AGENT = "news_db/0.1 (personal research; contact 1451264383@qq.com)"
 RATE_LIMIT = 2.0
+# data.commoncrawl.org/robots.txt disallows crawlers but explicitly welcomes HTTPS data downloads
+ROBOTS_EXEMPT_HOSTS = frozenset({"data.commoncrawl.org"})
+# CloudFront is ~40x faster directly than through the local proxy (measured 9 MB/s vs 0.2 MB/s)
+DIRECT_HOSTS = frozenset({"data.commoncrawl.org"})
 EMBED_MODEL = "BAAI/bge-m3"
 COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
@@ -1897,7 +1901,7 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
         rows = route_rows(src, TRANSPORTS[src.transport](src, since_d, until_d))
         table = src.target if src.target in TARGET_TABLES else "raw"
         n = io.write_table(table, rows)
-        max_pub = _max_published(table, source_id)
+        max_pub = until_d if src.transport == "ccnews" else _max_published(table, source_id)
         set_watermark(source_id, last_success_at=io.now_utc(), last_published_at=max_pub or until_d, cursor=None)
         return _finish(run_id, source_id, started, n, "success", None, max_pub=max_pub, since=since_d.isoformat(), until=until_d.isoformat())
     except Exception as e:  # noqa: BLE001
@@ -2727,12 +2731,15 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 
 **Files:**
 - Create: `src/news_db/ingest/ccnews.py`
+- Modify: `src/news_db/config.py` (`ROBOTS_EXEMPT_HOSTS`, `DIRECT_HOSTS`), `src/news_db/ingest/http.py` (robots exemption + per-host direct client), `src/news_db/store/io.py` (`FLUSH` sentinel honoured by `write_table`)
 - Modify: `src/news_db/ingest/base.py` (add `"ccnews": ccnews.fetch`; in `run_source` use `until_d` as the watermark for `ccnews`)
-- Test: `tests/test_ccnews.py`
+- Test: `tests/test_ccnews.py`, `tests/test_http.py`, `tests/test_store.py`
 
 **Interfaces:**
 - Consumes: `registry.Source` (`params.domain_map`), `http.PoliteClient.get/stream`
-- Produces: `ccnews.months_between(since: date, until: date) -> Iterator[tuple[int, int]]` (clamped to ≥ 2016-08); `ccnews.month_list(client, year: int, month: int) -> list[str]`; `ccnews.outlet_for(host: str, domain_map: dict) -> str | None`; `ccnews.iter_records(stream, domain_map) -> Iterator[tuple[str, str, str, bytes]]` (`outlet, uri, warc_date, body`); `ccnews.to_row(outlet, uri, date, body) -> dict | None`; `ccnews.fetch(source, since, until, client=None) -> Iterator[dict]`.
+- Produces: `ccnews.months_between(since: date, until: date) -> Iterator[tuple[int, int]]` (clamped to ≥ 2016-08); `ccnews.month_list(client, year: int, month: int) -> list[str]` (from the per-month `crawl-data/CC-NEWS/YYYY/MM/warc.paths.gz` manifest — anonymous S3 listing is disabled, `?prefix=` serves an HTML shell); `ccnews.outlet_for(host: str, domain_map: dict) -> str | None`; `ccnews.iter_records(stream, domain_map) -> Iterator[tuple[str, str, str, bytes]]` (`outlet, uri, warc_date, body`; HTML responses only); `ccnews.to_row(outlet, uri, date, body) -> dict | None`; `ccnews.fetch(source, since, until, client=None) -> Iterator[dict]` that also yields `io.FLUSH` every `FLUSH_EVERY` files and appends finished files to `data/runs/ccnews_done.txt`, so an interrupted run (a month is 130–690 WARC files of ~1 GB) resumes after the last durable flush; `io.FLUSH` (sentinel row: flush buffered rows to parquet before the producer resumes).
+
+**Live facts (2026-11-28):** `data.commoncrawl.org/robots.txt` is `Disallow: /` with the comment that HTTPS downloads are welcome; the local proxy streams this host at ~0.2 MB/s while a direct connection does ~9 MB/s, so the host is in `DIRECT_HOSTS`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -2741,21 +2748,29 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 import datetime as dt
 import gzip
 import io
+from types import SimpleNamespace
 import httpx
 from warcio.archiveiterator import ArchiveIterator
 from warcio.warcwriter import WARCWriter
 from warcio.statusandheaders import StatusAndHeaders
-from news_db import registry
+from news_db import config
 from news_db.ingest import ccnews, http
+from news_db.store import io as store_io
 
-HTML = b"<html><head><title>OPEC+ agrees to cut output by 1.2 million bpd</title></head><body><article>" + b"<p>Oil prices rose after producers agreed to deepen cuts.</p>" * 20 + b"</article></body></html>"
+HTML = ("<html><head><title>OPEC+ agrees to cut output by 1.2 million bpd</title></head><body><article>"
+        + "".join(f"<p>Oil prices rose after producers agreed to deepen cuts, paragraph {i} says demand may tighten next quarter.</p>" for i in range(8))
+        + "</article></body></html>").encode()
 DOMAINS = {"theguardian.com": "guardian", "nytimes.com": "nyt", "bbc.co.uk": "bbc"}
+ARTICLE = "https://www.theguardian.com/business/2024/jan/02/opec-cut"
+PATHS = ("crawl-data/CC-NEWS/2024/01/CC-NEWS-20240101003000-00000.warc.gz\n"
+         "crawl-data/CC-NEWS/2024/01/CC-NEWS-20240101013000-00001.warc.gz\n")
+WARC_URLS = ["https://data.commoncrawl.org/" + p for p in PATHS.split()]
 
 
 def _warc(path):
     with open(path, "wb") as f:
         writer = WARCWriter(f, gzip=True)
-        for uri in ["https://www.theguardian.com/business/2024/jan/02/opec-cut", "https://example.org/other"]:
+        for uri in [ARTICLE, "https://example.org/other"]:
             http_headers = StatusAndHeaders("200 OK", [("Content-Type", "text/html"), ("Content-Length", str(len(HTML)))])
             record = writer.create_warc_record(uri, "response", payload=io.BytesIO(HTML), http_headers=http_headers, warc_headers_dict={"WARC-Date": "2024-01-02T10:00:00Z"})
             writer.write_record(record)
@@ -2783,14 +2798,44 @@ def test_iter_records_filters_and_extracts(tmp_path):
     assert row["source_id"] == "guardian" and "OPEC+" in row["title"] and len(row["text"]) > 500 and row["url"] == uri
 
 
-def test_month_list_parses_s3_xml():
-    xml = ('<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
-           '<Contents><Key>CC-NEWS/202401/CC-NEWS-20240101003000-00000.warc.gz</Key></Contents>'
-           '<Contents><Key>CC-NEWS/202401/CC-NEWS-20240101003000-00000.warc.wet.gz</Key></Contents></ListBucketResult>')
+def _client(warc_bytes: bytes):
+    hits = []
+
     def handler(request):
-        return httpx.Response(200, text=xml)
+        if request.url.path.endswith("warc.paths.gz"):
+            if "2024/02" in request.url.path:
+                return httpx.Response(404)
+            return httpx.Response(200, content=gzip.compress(PATHS.encode()))
+        hits.append(str(request.url))
+        return httpx.Response(200, content=warc_bytes, headers={"content-type": "binary/octet-stream"})
+
     c = http.PoliteClient(rate=1000.0, transport=httpx.MockTransport(handler), sleep=lambda s: None)
-    assert ccnews.month_list(c, 2024, 1) == ["https://data.commoncrawl.org/CC-NEWS/202401/CC-NEWS-20240101003000-00000.warc.gz"]
+    return c, hits
+
+
+def test_month_list_reads_paths_manifest(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "RUNS", tmp_path)
+    monkeypatch.setattr(http, "RUNS", tmp_path)
+    c, _ = _client(b"")
+    assert ccnews.month_list(c, 2024, 1) == WARC_URLS
+    assert ccnews.month_list(c, 2024, 2) == []
+
+
+def test_fetch_streams_and_resumes_per_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(http, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(ccnews, "FLUSH_EVERY", 1)
+    c, hits = _client(_warc(tmp_path / "x.warc.gz").read_bytes())
+    src = SimpleNamespace(params={"domain_map": DOMAINS})
+    out = list(ccnews.fetch(src, dt.date(2024, 1, 1), dt.date(2024, 1, 31), client=c))
+    rows = [r for r in out if r is not store_io.FLUSH]
+    assert [r["url"] for r in rows] == [ARTICLE, ARTICLE] and out.count(store_io.FLUSH) == 2
+    assert hits == WARC_URLS
+    done = tmp_path / "runs" / "ccnews_done.txt"
+    assert done.read_text().split() == WARC_URLS
+    hits.clear()
+    assert list(ccnews.fetch(src, dt.date(2024, 1, 1), dt.date(2024, 1, 31), client=c)) == []
+    assert hits == []
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -2802,16 +2847,25 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.ingest.ccnews
 
 ```python
 import datetime as dt
-import xml.etree.ElementTree as ET
+import gzip
+import logging
 from urllib.parse import urlparse
+import httpx
 import trafilatura
+from selectolax.lexbor import LexborHTMLParser
 from warcio.archiveiterator import ArchiveIterator
+from news_db import config
 from news_db.ingest.http import PoliteClient
+from news_db.store import io
 
+log = logging.getLogger("news_db.ingest.ccnews")
+BASE = "https://data.commoncrawl.org/"
 MAX_BODY = 2 * 1024 * 1024
 MIN_TEXT = 200
 FIRST_MONTH = (2016, 8)
-S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+DONE_FILE = "ccnews_done.txt"   # under config.RUNS: WARC URLs fully streamed, so an interrupted run resumes after them
+FLUSH_EVERY = 12                # WARC files (~12 GB) between a durable flush and the done-marker that follows it
+ATTEMPTS = 3
 
 
 def months_between(since: dt.date, until: dt.date):
@@ -2824,10 +2878,13 @@ def months_between(since: dt.date, until: dt.date):
 
 
 def month_list(client, year: int, month: int) -> list[str]:
-    r = client.get("https://data.commoncrawl.org/", params={"prefix": f"CC-NEWS/{year:04d}/{month:02d}/"})
+    """WARC URLs of one CC-NEWS month from its warc.paths.gz manifest (anonymous bucket listing is disabled)."""
+    r = client.get(f"{BASE}crawl-data/CC-NEWS/{year:04d}/{month:02d}/warc.paths.gz")
+    if r.status_code == 404:
+        return []
     r.raise_for_status()
-    root = ET.fromstring(r.text)
-    return [f"https://data.commoncrawl.org/{k.text}" for k in root.iter(f"{S3_NS}Key") if k.text and k.text.endswith(".warc.gz")]
+    lines = gzip.decompress(r.content).decode("utf-8").splitlines()
+    return [BASE + line.strip() for line in lines if line.strip().endswith(".warc.gz")]
 
 
 def outlet_for(host: str, domain_map: dict) -> str | None:
@@ -2839,9 +2896,36 @@ def outlet_for(host: str, domain_map: dict) -> str | None:
     return None
 
 
+class _Reader:
+    """Minimal file-like view over an iterator of byte chunks (warcio needs .read/.tell)."""
+    def __init__(self, chunks):
+        self._it, self._buf, self._pos = iter(chunks), b"", 0
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            data, self._buf = self._buf + b"".join(self._it), b""
+        else:
+            while len(self._buf) < n:
+                try:
+                    self._buf += next(self._it)
+                except StopIteration:
+                    break
+            data, self._buf = self._buf[:n], self._buf[n:]
+        self._pos += len(data)
+        return data
+
+    def tell(self) -> int:
+        return self._pos
+
+
 def iter_records(stream, domain_map: dict):
+    if not hasattr(stream, "read"):
+        stream = _Reader(stream)
     for rec in ArchiveIterator(stream):
         if rec.rec_type != "response":
+            continue
+        ctype = (rec.http_headers.get_header("Content-Type") or "") if rec.http_headers else ""
+        if ctype and "html" not in ctype.lower():   # feeds, images, pdfs on panel domains
             continue
         uri = rec.rec_headers.get_header("WARC-Target-URI") or ""
         outlet = outlet_for(urlparse(uri).netloc, domain_map)
@@ -2850,57 +2934,171 @@ def iter_records(stream, domain_map: dict):
         yield outlet, uri, rec.rec_headers.get_header("WARC-Date"), rec.content_stream().read(MAX_BODY)
 
 
+def _html_title(body: bytes) -> str:
+    try:
+        tree = LexborHTMLParser(body)
+        for n in tree.css('meta[property="og:title"]'):
+            if n.attributes.get("content", "").strip():
+                return n.attributes["content"].strip()
+        for sel in ("h1", "title"):
+            n = tree.css_first(sel)
+            if n and n.text().strip():
+                return n.text().strip()
+    except Exception:
+        pass
+    return ""
+
+
 def to_row(outlet: str, uri: str, date: str, body: bytes) -> dict | None:
     doc = trafilatura.bare_extraction(body, url=uri, include_comments=False, output_format="python")
     if doc is None or not doc.text or len(doc.text) < MIN_TEXT:
         return None
-    return {"source_id": outlet, "url": uri, "title": (doc.title or "").strip(), "text": doc.text,
+    return {"source_id": outlet, "url": uri, "title": (doc.title or "").strip() or _html_title(body), "text": doc.text,
             "published_at": date, "extra": {"host": urlparse(uri).netloc, "lang": doc.language}}
+
+
+def _done() -> set[str]:
+    p = config.RUNS / DONE_FILE
+    return set(p.read_text().split()) if p.exists() else set()
+
+
+def _mark_done(urls: list[str]) -> None:
+    config.RUNS.mkdir(parents=True, exist_ok=True)
+    with open(config.RUNS / DONE_FILE, "a") as f:
+        f.write("".join(u + "\n" for u in urls))
+
+
+def _file_rows(c, url: str, domain_map: dict):
+    for attempt in range(ATTEMPTS):
+        try:
+            with c.stream(url) as r:
+                r.raise_for_status()
+                for outlet, uri, date, body in iter_records(r.iter_bytes(chunk_size=1 << 20), domain_map):
+                    row = to_row(outlet, uri, date, body)
+                    if row:
+                        yield row
+            return
+        except httpx.HTTPError as e:
+            if attempt == ATTEMPTS - 1:
+                raise
+            log.warning("%s failed (%s); retrying", url, e)
 
 
 def fetch(source, since: dt.date, until: dt.date, client=None):
     c = client or PoliteClient(rate=4.0)
     try:
+        done = _done()
+        pending: list[str] = []
         for y, m in months_between(since, until):
             for url in month_list(c, y, m):
-                with c.stream(url) as r:
-                    r.raise_for_status()
-                    for outlet, uri, date, body in iter_records(r.iter_bytes(chunk_size=1 << 20), source.params["domain_map"]):
-                        row = to_row(outlet, uri, date, body)
-                        if row:
-                            yield row
+                if url in done:
+                    continue
+                yield from _file_rows(c, url, source.params["domain_map"])
+                pending.append(url)
+                if len(pending) >= FLUSH_EVERY:
+                    yield io.FLUSH   # rows are durable once the consumer resumes us, so the files can be marked done
+                    _mark_done(pending)
+                    pending = []
+        if pending:
+            yield io.FLUSH
+            _mark_done(pending)
     finally:
         if client is None:
             c.close()
 ```
 
-Memory note: `ArchiveIterator` reads from the httpx byte stream record by record; at most one record (≤ 2 MB after cap, WARC record payloads are read fully per record) is in memory, and `write_table` flushes every 50,000 rows (Task 2), so a 60 GB month never touches RAM as a whole.
+Memory note: `ArchiveIterator` reads from the httpx byte stream record by record; at most one record (capped at `MAX_BODY` = 2 MB) is in memory, and `write_table` flushes every 50,000 rows or at each `io.FLUSH` (every 12 WARC files), so a 600 GB month never touches RAM as a whole. Measured on the smoke test: RSS ≈ 105 MB while streaming at 9 MB/s.
 
-- [ ] **Step 4: Register the transport and the watermark rule**
+- [ ] **Step 4: Robots exemption, direct route for the data host, and the flush sentinel**
+
+In `config.py` after `RATE_LIMIT`:
+```python
+# data.commoncrawl.org/robots.txt disallows crawlers but explicitly welcomes HTTPS data downloads
+ROBOTS_EXEMPT_HOSTS = frozenset({"data.commoncrawl.org"})
+# CloudFront is ~40x faster directly than through the local proxy (measured 9 MB/s vs 0.2 MB/s)
+DIRECT_HOSTS = frozenset({"data.commoncrawl.org"})
+```
+In `http.py`: extract the client keyword arguments into `_client_kwargs(transport)` (`follow_redirects`, `timeout`, `User-Agent`, `transport`, `trust_env=False`), keep `self._direct = None`, add:
+```python
+    def _client_for(self, url: str) -> httpx.Client:
+        if urlparse(url).hostname in config.DIRECT_HOSTS:
+            if self._direct is None:
+                self._direct = httpx.Client(**_client_kwargs(self._transport))
+            return self._direct
+        return self._c
+```
+use `self._client_for(url)` in `_request` and `stream`, close both clients in `close()`, and start `_allowed` with `if p.hostname in config.ROBOTS_EXEMPT_HOSTS: return True`.
+In `store/io.py` add `FLUSH = object()` next to `BATCH`, and make `write_table` skip a row that `is FLUSH` after calling a local `flush()` helper (also used for the `BATCH` and final flushes).
+Tests — `tests/test_http.py`:
+```python
+def test_robots_exempt_host(monkeypatch, tmp_path):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /")
+        return httpx.Response(200, text="x")
+    monkeypatch.setattr(http, "RUNS", tmp_path)
+    c = _client(handler)
+    assert c.get("https://data.commoncrawl.org/crawl-data/x").text == "x"
+    with pytest.raises(httpx.HTTPError):
+        c.get("https://other.test/x")
+
+
+def test_direct_hosts_bypass_proxy(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:2")
+    made = []
+    class FakeClient:
+        def __init__(self, **kw):
+            made.append(kw)
+        def close(self):
+            pass
+    monkeypatch.setattr(http.httpx, "Client", FakeClient)
+    c = http.PoliteClient(rate=1000.0)
+    c._client_for("https://data.commoncrawl.org/x"); c._client_for("https://a.test/x")
+    assert [m.get("proxy") for m in made] == ["http://127.0.0.1:2", None]
+    c._client_for("https://data.commoncrawl.org/y")
+    assert len(made) == 2
+```
+`tests/test_store.py`:
+```python
+def test_write_table_flush_sentinel(store):
+    t = dt.datetime(2024, 3, 5, tzinfo=dt.timezone.utc)
+    def row(i):
+        return {"article_id": f"a{i}", "source_id": "guardian", "url": f"https://x/{i}", "title": "T", "lead": None,
+                "body": None, "keywords": None, "lang": "en", "published_at": t, "retrieved_at": t, "raw_id": f"r{i}"}
+    assert io.write_table("articles", [row(1), io.FLUSH, row(2), io.FLUSH, row(3)]) == 3
+    parts = list((config.PARQUET_DIRS["articles"] / "y=2024" / "m=03").glob("*.parquet"))
+    assert len(parts) == 3
+    assert sorted(r["article_id"] for r in io.read_table("articles")) == ["a1", "a2", "a3"]
+```
+
+- [ ] **Step 5: Register the transport and the watermark rule**
 
 In `base.py`: add `from news_db.ingest import ccnews` and `"ccnews": ccnews.fetch` in `TRANSPORTS`. In `run_source`, after `n = io.write_table(table, rows)` change the watermark line to:
 ```python
         max_pub = until_d if src.transport == "ccnews" else _max_published(table, source_id)
 ```
-(CCNN rows carry the outlet's `source_id`, so the panel-level max is the end of the processed month.)
+(CC-NEWS rows carry the outlet's `source_id`, so the panel-level max is the end of the processed month.)
 
-- [ ] **Step 5: Run tests**
+- [ ] **Step 6: Run tests**
 
-Run: `uv run pytest tests/test_ccnews.py tests/test_ingest_base.py -v`
-Expected: all passed
+Run: `uv run pytest tests/test_ccnews.py tests/test_http.py tests/test_store.py tests/test_ingest_base.py -v`
+Expected: all passed (16)
 
-- [ ] **Step 6: Smoke test one real WARC file (manual, networked)**
+- [ ] **Step 7: Smoke test one real WARC file (manual, networked)**
 
-Run: `uv run python -c "from news_db.ingest import ccnews, http; c=http.PoliteClient(rate=4.0); u=ccnews.month_list(c,2016,8)[0]; print(u); n=0; 
+Run (in the background; the file is 1 GB):
+```bash
+uv run python -c "from news_db.ingest import ccnews, http; c=http.PoliteClient(rate=4.0); u=ccnews.month_list(c,2016,8)[0]; print(u); n=0
 with c.stream(u) as r: r.raise_for_status()
 for o,uri,d,b in ccnews.iter_records(r.iter_bytes(chunk_size=1<<20), {'theguardian.com':'guardian','nytimes.com':'nyt'}): n+=1; row=ccnews.to_row(o,uri,d,b); print(n, uri, d, len(row['text']) if row else None) if n<=3 else None
-print('records', n)"`
-Expected: a URL under `https://data.commoncrawl.org/CC-NEWS/2016/08/`, three printed rows with non-None text lengths, and a `records` count > 0. Watch `free -g` in another terminal during the run; available memory must not drop by more than ~2 GB.
+print('records', n)"
+```
+Expected: a URL under `https://data.commoncrawl.org/crawl-data/CC-NEWS/2016/08/`, three printed rows with non-None text lengths (theguardian.com articles), ~9 MB/s direct download, `records` count > 0, process RSS ≈ 100 MB (`grep VmHWM /proc/<pid>/status`); `free -g` available memory must not drop by more than ~2 GB.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
-git add src/news_db/ingest/ccnews.py src/news_db/ingest/base.py tests/test_ccnews.py
+git add src/news_db/ingest/ccnews.py src/news_db/ingest/base.py src/news_db/ingest/http.py src/news_db/config.py src/news_db/store/io.py tests/test_ccnews.py tests/test_http.py tests/test_store.py
 git -c user.name=ming.cheng -c user.email=1451264383@qq.com commit -m "feat: streaming cc-news warc filter with domain map
 
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
@@ -5316,7 +5514,9 @@ step bf-peoples-daily backfill --source peoples-daily
 for s in el-pais zeit japan-times; do step "bf-$s" backfill --source "$s"; done
 step norm-3 extract --stage normalize; step rules-3 extract --stage rules
 step bf-guardian backfill --source guardian
-# 5. CC-NEWS month by month (each month streams ~10-60 GB WARC and keeps only panel domains)
+# 5. CC-NEWS month by month: each month is 130-690 WARC files of ~1 GB (130-690 GB streamed, ~9 MB/s direct
+#    => 4-21 h/month; only panel domains are kept on disk). An interrupted month resumes from
+#    data/runs/ccnews_done.txt: rerun the same backfill command. Disjoint months may run in parallel processes.
 y=2016; m=8
 while [ "$y$m" -le "$(date +%Y%m)" ]; do
   last=$(date -d "$y-$m-01 +1 month -1 day" +%Y-%m-%d)

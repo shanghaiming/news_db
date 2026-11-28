@@ -48,6 +48,7 @@ def _date_key(table: str, row: dict) -> str:
 
 
 BATCH = 50_000
+FLUSH = object()   # yield this from a row iterator to force buffered rows to disk before it resumes
 
 
 def _write_partition(table: str, key: str, rs: list[dict]) -> None:
@@ -63,16 +64,22 @@ def write_table(table: str, rows) -> int:
     """Streams rows to partitioned parquet, flushing every BATCH rows so memory stays bounded."""
     buckets = defaultdict(list)
     n = 0
+
+    def flush():
+        for key, rs in buckets.items():
+            _write_partition(table, key, rs)
+        buckets.clear()
+
     for r in rows:
+        if r is FLUSH:
+            flush()
+            continue
         r = _prepare(table, r)
         buckets[_date_key(table, r)].append(r)
         n += 1
         if n % BATCH == 0:
-            for key, rs in buckets.items():
-                _write_partition(table, key, rs)
-            buckets.clear()
-    for key, rs in buckets.items():
-        _write_partition(table, key, rs)
+            flush()
+    flush()
     return n
 
 

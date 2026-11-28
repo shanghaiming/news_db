@@ -24,19 +24,34 @@ def env_proxy() -> str | None:
     return None
 
 
+def _client_kwargs(transport) -> dict:
+    return {"follow_redirects": True, "timeout": 30, "headers": {"User-Agent": config.USER_AGENT},
+            "transport": transport, "trust_env": False}
+
+
 class PoliteClient:
     def __init__(self, rate: float = config.RATE_LIMIT, daily_quota: int | None = None,
                  transport: httpx.BaseTransport | None = None, sleep=time.sleep):
-        self._c = httpx.Client(follow_redirects=True, timeout=30, headers={"User-Agent": config.USER_AGENT},
-                               transport=transport, trust_env=False, proxy=None if transport else env_proxy())
+        self._transport = transport
+        self._c = httpx.Client(proxy=None if transport else env_proxy(), **_client_kwargs(transport))
+        self._direct: httpx.Client | None = None
         self.rate = rate
         self.daily_quota = daily_quota
         self._sleep = sleep
         self._last: dict[str, float] = {}
         self._robots: dict[str, urllib.robotparser.RobotFileParser] = {}
 
+    def _client_for(self, url: str) -> httpx.Client:
+        if urlparse(url).hostname in config.DIRECT_HOSTS:
+            if self._direct is None:
+                self._direct = httpx.Client(**_client_kwargs(self._transport))
+            return self._direct
+        return self._c
+
     def close(self):
         self._c.close()
+        if self._direct is not None:
+            self._direct.close()
 
     def _host(self, url: str) -> str:
         return urlparse(url).netloc
@@ -50,6 +65,8 @@ class PoliteClient:
 
     def _allowed(self, url: str) -> bool:
         p = urlparse(url)
+        if p.hostname in config.ROBOTS_EXEMPT_HOSTS:
+            return True
         origin = f"{p.scheme}://{p.netloc}"
         if origin not in self._robots:
             rp = urllib.robotparser.RobotFileParser()
@@ -81,7 +98,7 @@ class PoliteClient:
         if not self._allowed(url):
             raise httpx.HTTPError(f"robots.txt disallows {url}")
         for attempt in range(4):
-            r = self._c.request(method, url, **kw)
+            r = self._client_for(url).request(method, url, **kw)
             self._bump(host)
             if r.status_code not in (429, 500, 502, 503, 504):
                 return r
@@ -93,7 +110,7 @@ class PoliteClient:
         return self._request("GET", url, **kw)
 
     def stream(self, url: str):
-        return self._c.stream("GET", url, headers={"User-Agent": config.USER_AGENT})
+        return self._client_for(url).stream("GET", url, headers={"User-Agent": config.USER_AGENT})
 
     def download(self, url: str, dest: Path, chunk: int = 1 << 20) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)

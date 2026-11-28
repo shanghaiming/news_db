@@ -13,6 +13,10 @@ MIN_FREE_RAM_GB = float(os.environ.get("NEWS_DB_MIN_FREE_RAM_GB", "6"))
 MIN_FREE_VRAM_GB = float(os.environ.get("NEWS_DB_MIN_FREE_VRAM_GB", "3.5"))
 USER_AGENT = "news_db/0.1 (personal research; contact 1451264383@qq.com)"
 RATE_LIMIT = 2.0
+# data.commoncrawl.org/robots.txt disallows crawlers but explicitly welcomes HTTPS data downloads
+ROBOTS_EXEMPT_HOSTS = frozenset({"data.commoncrawl.org"})
+# CloudFront is ~40x faster directly than through the local proxy (measured 9 MB/s vs 0.2 MB/s)
+DIRECT_HOSTS = frozenset({"data.commoncrawl.org"})
 EMBED_MODEL = "BAAI/bge-m3"
 COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
