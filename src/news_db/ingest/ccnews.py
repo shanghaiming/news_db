@@ -141,7 +141,8 @@ def fetch(source, since: dt.date, until: dt.date, client=None):
     try:
         done = _done()
         pending: list[str] = []
-        for y, m in months_between(since, until):
+        # the window is month-granular: a -2 day ingest buffer must not pull in the previous month
+        for y, m in months_between(dt.date(since.year, since.month, 1), dt.date(until.year, until.month, 1)):
             for url in month_list(c, y, m):
                 if url in done:
                     continue
