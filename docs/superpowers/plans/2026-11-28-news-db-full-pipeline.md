@@ -1306,6 +1306,16 @@ def test_download_streams(tmp_path):
     c = _client(handler)
     p = c.download("https://a.test/f.zip", tmp_path / "f.zip")
     assert p.stat().st_size == 3000
+
+
+def test_env_proxy_skips_socks(monkeypatch):
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:2")
+    assert http.env_proxy() == "http://127.0.0.1:2"
+    monkeypatch.delenv("HTTPS_PROXY")
+    assert http.env_proxy() is None
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1317,6 +1327,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'news_db.ingest'`
 
 ```python
 import json
+import os
 import time
 import urllib.robotparser
 from datetime import date
@@ -1332,11 +1343,20 @@ class QuotaExceeded(RuntimeError):
     pass
 
 
+def env_proxy() -> str | None:
+    """First usable proxy from the environment; a `socks://` ALL_PROXY (invalid for httpx) yields to http(s) proxies."""
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        v = os.environ.get(k, "").strip()
+        if v and not v.startswith("socks://"):
+            return v
+    return None
+
+
 class PoliteClient:
     def __init__(self, rate: float = config.RATE_LIMIT, daily_quota: int | None = None,
                  transport: httpx.BaseTransport | None = None, sleep=time.sleep):
-        self._c = httpx.Client(follow_redirects=True, timeout=30,
-                               headers={"User-Agent": config.USER_AGENT}, transport=transport)
+        self._c = httpx.Client(follow_redirects=True, timeout=30, headers={"User-Agent": config.USER_AGENT},
+                               transport=transport, trust_env=False, proxy=None if transport else env_proxy())
         self.rate = rate
         self.daily_quota = daily_quota
         self._sleep = sleep
@@ -1423,7 +1443,7 @@ class PoliteClient:
 - [ ] **Step 4: Run tests**
 
 Run: `uv run pytest tests/test_http.py -v`
-Expected: 4 passed
+Expected: 5 passed
 
 - [ ] **Step 5: Commit**
 
@@ -1482,7 +1502,7 @@ def test_gdelt1_loader_filters_countries(tmp_path):
     assert len(rows) == 1
     r = rows[0]
     assert r["actor_country"] == "CHN" and r["action_country"] == "USA" and r["event_code"] == "190"
-    assert r["event_date"] == dt.datetime(1996, 3, 5, tzinfo=dt.timezone.utc)
+    assert r["event_date"] == "1996-03-05"          # ISO string; io.write_table converts to datetime
     assert r["scheme"] == "gdelt1" and r["goldstein"] == -10.0 and r["tone"] == -2.5
 
 
@@ -1496,7 +1516,7 @@ def test_wide_to_long_xlsx(tmp_path):
                                                              "value_cols": ["v2x_polyarchy"]})
     rows = list(loaders.wide_to_long(p, s))
     assert {(r["series_id"], r["value"]) for r in rows} == {("vdem.v2x_polyarchy.156", 0.05), ("vdem.v2x_polyarchy.840", 0.7)}
-    assert rows[0]["obs_date"].year == 2020 and rows[0]["freq"] == "yearly"
+    assert rows[0]["obs_date"] == "2020-12-01" and rows[0]["freq"] == "yearly"
 
 
 def test_fetch_writes_rows(tmp_path, monkeypatch):

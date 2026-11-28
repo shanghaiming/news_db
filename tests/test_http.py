@@ -46,3 +46,13 @@ def test_download_streams(tmp_path):
     c = _client(handler)
     p = c.download("https://a.test/f.zip", tmp_path / "f.zip")
     assert p.stat().st_size == 3000
+
+
+def test_env_proxy_skips_socks(monkeypatch):
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:2")
+    assert http.env_proxy() == "http://127.0.0.1:2"
+    monkeypatch.delenv("HTTPS_PROXY")
+    assert http.env_proxy() is None

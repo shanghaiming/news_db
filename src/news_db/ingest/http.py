@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import urllib.robotparser
 from datetime import date
@@ -14,11 +15,20 @@ class QuotaExceeded(RuntimeError):
     pass
 
 
+def env_proxy() -> str | None:
+    """First usable proxy from the environment; a `socks://` ALL_PROXY (invalid for httpx) yields to http(s) proxies."""
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        v = os.environ.get(k, "").strip()
+        if v and not v.startswith("socks://"):
+            return v
+    return None
+
+
 class PoliteClient:
     def __init__(self, rate: float = config.RATE_LIMIT, daily_quota: int | None = None,
                  transport: httpx.BaseTransport | None = None, sleep=time.sleep):
-        self._c = httpx.Client(follow_redirects=True, timeout=30,
-                               headers={"User-Agent": config.USER_AGENT}, transport=transport)
+        self._c = httpx.Client(follow_redirects=True, timeout=30, headers={"User-Agent": config.USER_AGENT},
+                               transport=transport, trust_env=False, proxy=None if transport else env_proxy())
         self.rate = rate
         self.daily_quota = daily_quota
         self._sleep = sleep
