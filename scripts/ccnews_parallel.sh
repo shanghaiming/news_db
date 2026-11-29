@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Parallel CC-NEWS backfill: N workers, disjoint months each (round-robin), per-file resume makes
 # reruns idempotent (data/runs/ccnews_done.txt). Start: nohup bash scripts/ccnews_parallel.sh 3 &
+# Usage: ccnews_parallel.sh N [from_year] [to_year]  — split years across direct/proxy pools
+# (CC rate-limits per source IP; the local link and the Clash exit have separate quotas)
 set -u
 cd "$(dirname "$0")/.."
 N=${1:-3}
+Y0=${2:-2016}
+Y1=${3:-$(date +%Y)}
 mkdir -p data/runs/logs
 
 months=()
-y=2016; m=8
-while [ "$y$m" -le "$(date +%Y%m)" ]; do
+y=$Y0; m=8
+[ "$Y0" -gt 2016 ] && m=1
+while [ "$y$m" -le "$(date +%Y%m)" ] && [ "$y" -le "$Y1" ]; do
   months+=("$y $m")
   m=$((m+1)); [ "$m" -gt 12 ] && { m=1; y=$((y+1)); }
 done
@@ -34,9 +39,9 @@ for id in $(seq 0 $((N-1))); do worker "$id" & done
 wait
 
 # cleanup rounds: a FAILED marker means the month's latest attempt failed (logs are overwritten
-# each run); per-file resume makes reruns cheap, so retry up to 3 rounds
+# each run); per-file resume makes reruns cheap, so retry up to 3 rounds — this pool's year range only
 for round in 1 2 3; do
-  mapfile -t failed < <(grep -l "^FAILED ccnews-" data/runs/logs/bf-ccnews-*.log 2>/dev/null | sed 's/.*bf-ccnews-//; s/\.log//' || true)
+  mapfile -t failed < <(grep -l "^FAILED ccnews-" data/runs/logs/bf-ccnews-*.log 2>/dev/null | sed 's/.*bf-ccnews-//; s/\.log//' | awk -v a="$Y0" -v b="$Y1" 'substr($0,1,4) >= a && substr($0,1,4) <= b' || true)
   [ ${#failed[@]} -eq 0 ] && break
   echo "=== cleanup round $round: ${failed[*]} $(date +%H:%M:%S)"
   i=0
