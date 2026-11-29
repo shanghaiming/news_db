@@ -138,6 +138,7 @@ def _file_rows(c, url: str, domain_map: dict):
         except httpx.HTTPError as e:
             if attempt == ATTEMPTS - 1:
                 raise
+            time.sleep(15 * (attempt + 1))   # CC 503 bursts last minutes; ride out before failing the month
             log.warning("%s failed (%s); retrying", url, e)
 
 

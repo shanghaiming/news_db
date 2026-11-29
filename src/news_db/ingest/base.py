@@ -12,6 +12,9 @@ TARGET_TABLES = {"events_coded", "series"}
 def route_rows(source, rows):
     now = io.now_utc()
     for r in rows:
+        if r is io.FLUSH:   # streaming transports' flush marker must reach write_table untouched
+            yield r
+            continue
         if source.target in TARGET_TABLES:
             yield r
             continue

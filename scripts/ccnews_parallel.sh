@@ -21,6 +21,8 @@ worker() {
     i=$((i+1)); [ $((i % N)) -ne "$id" ] && continue
     y=$(echo $entry | cut -d' ' -f1); mm=$(printf "%02d" $(echo $entry | cut -d' ' -f2))
     last=$(date -d "$y-$mm-01 +1 month -1 day" +%Y-%m-%d)
+    avail=$(df --output=avail -BG /home | tail -1 | tr -dc 0-9)
+    if [ "$avail" -lt 60 ]; then echo "SKIPPED ccnews-$y-$mm (only ${avail}G free)"; continue; fi
     echo "=== worker$id ccnews-$y-$mm $(date +%H:%M:%S)"
     nice -n 10 uv run --extra ml news_db backfill --source ccnews-panel --since "$y-$mm-01" --until "$last" \
       > "data/runs/logs/bf-ccnews-$y-$mm.log" 2>&1 || echo "FAILED ccnews-$y-$mm"

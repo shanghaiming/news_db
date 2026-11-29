@@ -1,6 +1,15 @@
-from news_db import resource
+from news_db import registry, resource
 from news_db.ingest import base
+from news_db.store import io
 from news_db.update import runner
+
+
+def test_route_rows_passes_flush_sentinel():
+    """ccnews yields io.FLUSH between batches; route_rows must not treat it as a row (real night-long failure)."""
+    src = registry.Source(id="t", layer="A", transport="site_archive", cadence="weekly", start_date="2020-01-01",
+                          target="raw", kind="news", params={})
+    out = list(base.route_rows(src, iter([{"url": "http://a", "published_at": "2020-01-02"}, io.FLUSH])))
+    assert out[1] is io.FLUSH and out[0]["source_id"] == "t"
 
 
 def test_select_sources():
