@@ -18,11 +18,11 @@ MIN_DISK_GB = 50
 SHARD_RE = re.compile(r"^(\d{4})_\d{4}\.parquet$")
 
 COLS = {
-    "url": ("article_url", "url", "source_article_url"),
-    "title": ("article_title", "title", "headline"),
-    "text": ("article_text", "text", "content", "body"),
-    "date": ("article_published_date", "publish_date", "published_at", "date", "crawl_date"),
-    "domain": ("source_domain", "domain", "site", "host", "netloc"),
+    "url": ("requested_url", "article_url", "url", "source_article_url"),
+    "title": ("title", "article_title", "headline"),
+    "text": ("plain_text", "article_text", "text", "content", "body"),
+    "date": ("published_date", "article_published_date", "publish_date", "crawl_date"),
+    "domain": ("publisher", "source_domain", "sitename", "domain", "site"),
     "lang": ("language", "lang"),
 }
 

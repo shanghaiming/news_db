@@ -19,11 +19,11 @@ def _src():
 
 def test_fetch_filters_maps_and_resumes(tmp_path, monkeypatch):
     t = pa.table({
-        "article_url": ["https://zeit.de/a", "https://zeit.de/short", "https://bbc.com/b", "https://other.example/x"],
+        "requested_url": ["https://zeit.de/a", "https://zeit.de/short", "https://bbc.com/b", "https://other.example/x"],
         "article_title": ["Zeit A", "Zeit Short", "BBC B", "Other"],
-        "article_text": ["x" * 250, "y" * 10, "z" * 250, "w" * 250],
-        "article_published_date": ["2020-05-01", "2020-05-02", "2020-05-05", "2020-05-06"],
-        "source_domain": ["zeit.de", "zeit.de", "bbc.com", "other.example"],
+        "plain_text": ["x" * 250, "y" * 10, "z" * 250, "w" * 250],
+        "published_date": ["2020-05-01", "2020-05-02", "2020-05-05", "2020-05-06"],
+        "publisher": ["zeit.de", "zeit.de", "bbc.com", "other.example"],
         "language": ["de", "de", "en", "fr"],
     })
     p = tmp_path / "2016_0000.parquet"
@@ -50,6 +50,7 @@ def test_fetch_filters_maps_and_resumes(tmp_path, monkeypatch):
 
 
 def test_resolve_cols_accepts_alternate_names():
-    got = hf_shards.resolve_cols(["url", "text", "domain"])
-    assert got == {"url": "url", "text": "text", "domain": "domain"}
+    got = hf_shards.resolve_cols(["requested_url", "plain_text", "publisher", "title", "published_date", "language"])
+    assert got["url"] == "requested_url" and got["text"] == "plain_text" and got["domain"] == "publisher"
+    assert hf_shards.resolve_cols(["url", "text", "domain"]) == {"url": "url", "text": "text", "domain": "domain"}
     assert hf_shards.resolve_cols(["nonsense"]) is None
