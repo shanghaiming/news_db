@@ -73,22 +73,24 @@ def resolve_cols(names):
 
 
 def download_shard(url, tmp):
-    """Stream one shard (~2 GB) with range-resume into tmp; caller deletes it after parsing."""
+    """Stream one shard (~2 GB) with range-resume into tmp; caller deletes it after parsing.
+
+    httpx.get() buffers the whole body in RAM — must stream via Client.stream() (shared machine)."""
     start = 0
     if os.path.exists(tmp):
         start = os.path.getsize(tmp)
     for attempt in range(4):
         try:
             headers = {"Range": "bytes=%d-" % start}
-            r = httpx.get(url, headers=headers, trust_env=False, follow_redirects=True,
-                          timeout=httpx.Timeout(30, read=120))
-            if r.status_code == 416:
-                return tmp
-            r.raise_for_status()
-            mode = "wb" if (r.status_code == 200 and start > 0) else "ab"   # server ignored Range
-            with open(tmp, mode) as f:
-                for chunk in r.iter_bytes(1 << 20):
-                    f.write(chunk)
+            with httpx.Client(trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=120)) as cl:
+                with cl.stream("GET", url, headers=headers) as r:
+                    if r.status_code == 416:
+                        return tmp
+                    r.raise_for_status()
+                    mode = "wb" if (r.status_code == 200 and start > 0) else "ab"   # server ignored Range
+                    with open(tmp, mode) as f:
+                        for chunk in r.iter_bytes(1 << 20):
+                            f.write(chunk)
             return tmp
         except httpx.HTTPError:
             if attempt == 3:

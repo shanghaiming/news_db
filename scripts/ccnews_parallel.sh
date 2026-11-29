@@ -11,8 +11,7 @@ Y1=${3:-$(date +%Y)}
 mkdir -p data/runs/logs
 
 months=()
-y=$Y0; m=8
-[ "$Y0" -gt 2016 ] && m=1
+if [ ${#Y0} -eq 6 ]; then y=${Y0:0:4}; m=$((10#${Y0:4:2})); else y=$Y0; m=8; [ "$Y0" -gt 2016 ] && m=1; fi
 while [ "$y$m" -le "$(date +%Y%m)" ] && [ "$y" -le "$Y1" ]; do
   months+=("$y $m")
   m=$((m+1)); [ "$m" -gt 12 ] && { m=1; y=$((y+1)); }
