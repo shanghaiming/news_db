@@ -4,7 +4,7 @@ from pathlib import Path
 import yaml
 
 REGISTRY_PATH = Path(__file__).parent / "sources" / "registry.yaml"
-TRANSPORTS = {"bulk_file", "api", "site_archive", "ccnews", "bigquery"}
+TRANSPORTS = {"bulk_file", "api", "site_archive", "ccnews", "bigquery", "hf_shards"}
 
 
 @dataclass

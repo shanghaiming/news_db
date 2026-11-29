@@ -161,7 +161,7 @@ sources:
     cadence: monthly
     start_date: 2016-08-01
     params:
-      domain_map:
+      domain_map: &panel_dm
         theguardian.com: guardian
         nytimes.com: nyt
         bbc.co.uk: bbc
@@ -188,6 +188,17 @@ sources:
         euobserver.com: euobserver
         dw.com: dw
         euronews.com: euronews
+  # same panel outlets, but from the pre-extracted stanford-oval/ccnews parquet on HF (~967 GB total
+  # vs ~50 TB of raw WARC); covers 2016-08..2024-06, raw WARC crawl above only fills the 2024-07+ tail
+  - id: ccnews-hf
+    layer: B
+    transport: hf_shards
+    region: multi
+    cadence: monthly
+    start_date: 2016-08-01
+    end_date: 2024-06-30
+    params:
+      domain_map: *panel_dm
   - id: peoples-daily
     layer: B
     transport: site_archive

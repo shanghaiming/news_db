@@ -1,11 +1,11 @@
 import datetime as dt
 import logging
 from news_db import config, registry, resource
-from news_db.ingest import api, bigquery, bulk_file, ccnews, site_archive
+from news_db.ingest import api, bigquery, bulk_file, ccnews, hf_shards, site_archive
 from news_db.store import io
 
 log = logging.getLogger("news_db.ingest")
-TRANSPORTS = {"bulk_file": bulk_file.fetch, "api": api.fetch, "bigquery": bigquery.fetch, "site_archive": site_archive.fetch, "ccnews": ccnews.fetch}
+TRANSPORTS = {"bulk_file": bulk_file.fetch, "api": api.fetch, "bigquery": bigquery.fetch, "site_archive": site_archive.fetch, "ccnews": ccnews.fetch, "hf_shards": hf_shards.fetch}
 TARGET_TABLES = {"events_coded", "series"}
 
 

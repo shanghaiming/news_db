@@ -1,0 +1,155 @@
+import logging
+import os
+import re
+import shutil
+import time
+import urllib.parse
+
+import httpx
+import pyarrow.parquet
+from news_db import config, resource
+from news_db.store import io
+
+log = logging.getLogger("news_db.ingest.hf_shards")
+
+REPO = "stanford-oval/ccnews"
+DONE_FILE = "ccnews_hf_done.txt"
+MIN_DISK_GB = 50
+SHARD_RE = re.compile(r"^(\d{4})_\d{4}\.parquet$")
+
+COLS = {
+    "url": ("article_url", "url", "source_article_url"),
+    "title": ("article_title", "title", "headline"),
+    "text": ("article_text", "text", "content", "body"),
+    "date": ("article_published_date", "publish_date", "published_at", "date", "crawl_date"),
+    "domain": ("source_domain", "domain", "site", "host", "netloc"),
+    "lang": ("language", "lang"),
+}
+
+
+def repo_files() -> list[dict]:
+    """Parquet shards of the repo via the HF API (hf-mirror, anonymous)."""
+    files = []
+    cursor = ""
+    while True:
+        url = "https://hf-mirror.com/api/datasets/" + REPO + "/tree/main"
+        if cursor:
+            url += "?cursor=" + cursor
+        r = httpx.get(url, timeout=30, trust_env=False, follow_redirects=True)
+        r.raise_for_status()
+        files.extend(x for x in r.json() if SHARD_RE.match(x["path"]))
+        m = re.search(r"cursor=([^&>]+)", r.headers.get("Link") or "")
+        cursor = m.group(1) if m else ""
+        if not cursor:
+            return files
+
+
+def outlet_for(host: str, domain_map: dict):
+    parts = (host or "").lower().split(".")
+    for i in range(len(parts)):
+        hit = domain_map.get(".".join(parts[i:]))
+        if hit:
+            return hit
+    return None
+
+
+def resolve_cols(names):
+    """Map dataset columns to our fields; None if the layout is unrecognized."""
+    avail = set(names)
+    out = {}
+    for field, candidates in COLS.items():
+        hit = None
+        for c in candidates:
+            if c in avail:
+                hit = c
+                break
+        if hit:
+            out[field] = hit
+    for must in ("url", "text", "domain"):
+        if must not in out:
+            log.error("unrecognized schema %s", sorted(avail))
+            return None
+    return out
+
+
+def download_shard(url, tmp):
+    """Stream one shard (~2 GB) with range-resume into tmp; caller deletes it after parsing."""
+    start = 0
+    if os.path.exists(tmp):
+        start = os.path.getsize(tmp)
+    for attempt in range(4):
+        try:
+            headers = {"Range": "bytes=%d-" % start}
+            r = httpx.get(url, headers=headers, trust_env=False, follow_redirects=True,
+                          timeout=httpx.Timeout(30, read=120))
+            if r.status_code == 416:
+                return tmp
+            r.raise_for_status()
+            mode = "wb" if (r.status_code == 200 and start > 0) else "ab"   # server ignored Range
+            with open(tmp, mode) as f:
+                for chunk in r.iter_bytes(1 << 20):
+                    f.write(chunk)
+            return tmp
+        except httpx.HTTPError:
+            if attempt == 3:
+                raise
+            if os.path.exists(tmp):
+                start = os.path.getsize(tmp)
+            time.sleep(30 * (attempt + 1))
+    return tmp
+
+
+def fetch(source, since, until):
+    """Yield article rows from stanford-oval/ccnews shards, one shard per FLUSH."""
+    resource.hf_env()   # drop broken socks env; direct to the domestic mirror
+    dm = source.params["domain_map"]
+    year_from = max(since.year, 2016)
+    year_to = min(until.year, 2024)
+    shards = []
+    for x in repo_files():
+        m = SHARD_RE.match(x["path"])
+        if m and year_from <= int(m.group(1)) <= year_to:
+            shards.append(x)
+    done = set()
+    dp = config.RUNS / DONE_FILE
+    if dp.exists():
+        done = set(dp.read_text().split())
+    shard_dir = config.RAW_DL / "ccnews-hf"
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    log.info("hf_shards: %d shards for %d-%d (%d already done)", len(shards), year_from, year_to, len(done))
+    for x in shards:
+        name = x["path"]
+        if name in done:
+            continue
+        free = shutil.disk_usage(str(config.RAW_DL)).free
+        if free < MIN_DISK_GB * (1 << 30):
+            raise RuntimeError("disk below %dG, pausing hf ingest" % MIN_DISK_GB)
+        url = "https://hf-mirror.com/datasets/" + REPO + "/resolve/main/" + urllib.parse.quote(name)
+        tmp = str(shard_dir / (name + ".part"))
+        download_shard(url, tmp)
+        pf = pyarrow.parquet.ParquetFile(tmp)
+        cols = resolve_cols(pf.schema_arrow.names)
+        if cols is None:
+            raise RuntimeError("unrecognized columns in %s" % name)
+        keep = [cols[k] for k in ("domain", "url", "title", "text", "date", "lang") if k in cols]
+        for batch in pf.iter_batches(batch_size=8192, columns=keep):
+            for row in batch.to_pylist():
+                outlet = outlet_for(row[cols["domain"]], dm)
+                if not outlet:
+                    continue
+                text = row[cols["text"]] or ""
+                if len(text) < 200:
+                    continue
+                yield {
+                    "source_id": outlet,
+                    "url": row[cols["url"]],
+                    "title": (row[cols["title"]] or "").strip() if cols.get("title") else "",
+                    "text": text,
+                    "published_at": row[cols["date"]] if cols.get("date") else None,
+                    "extra": {"host": row[cols["domain"]], "lang": row.get(cols["lang"]) if cols.get("lang") else None},
+                }
+        os.remove(tmp)
+        yield io.FLUSH
+        dp.parent.mkdir(parents=True, exist_ok=True)
+        with open(dp, "a") as f:
+            f.write(name + "\n")

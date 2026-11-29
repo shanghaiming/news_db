@@ -8,7 +8,7 @@ def test_registry_loads_and_is_consistent():
     reg = registry.load_registry()
     assert REQUIRED <= set(reg)
     for s in reg.values():
-        assert s.transport in {"bulk_file", "api", "site_archive", "ccnews", "bigquery"}, s.id
+        assert s.transport in {"bulk_file", "api", "site_archive", "ccnews", "bigquery", "hf_shards"}, s.id
         assert s.cadence in {"daily", "weekly", "monthly", "yearly"}, s.id
         if s.transport == "bulk_file":
             assert s.loader and s.target, s.id
