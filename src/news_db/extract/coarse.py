@@ -53,6 +53,10 @@ class CoarseModel:
         resource.hf_env()
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+        import transformers.modeling_utils as mu
+        # transformers>=4.5x "caching allocator warmup" re-reserves the whole model footprint (4.8 GiB) at load
+        # time; on this shared 6 GB card that alone OOMs, so skip it (the allocator fills as params load)
+        mu.caching_allocator_warmup = lambda *a, **k: None
         bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
         self.tok = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForCausalLM.from_pretrained(model_name, quantization_config=bnb, device_map="cuda", max_memory={"cuda": "4GiB"})
