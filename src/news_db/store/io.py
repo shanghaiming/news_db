@@ -1,5 +1,6 @@
 import datetime as dt
 import hashlib
+import os
 import json
 import uuid
 from collections import defaultdict
@@ -57,7 +58,10 @@ def _write_partition(table: str, key: str, rs: list[dict]) -> None:
     t = pa.Table.from_pydict(arrays, schema=sch)
     dest = config.PARQUET_DIRS[table] / key
     dest.mkdir(parents=True, exist_ok=True)
-    pq.write_table(t, dest / f"part-{uuid.uuid4().hex[:8]}.parquet", compression="zstd")
+    final = dest / f"part-{uuid.uuid4().hex[:8]}.parquet"
+    tmp = final.with_suffix(".parquet.tmp")
+    pq.write_table(t, tmp, compression="zstd")
+    os.replace(tmp, final)   # a killed worker must never leave a half-written parquet behind
 
 
 def write_table(table: str, rows) -> int:
