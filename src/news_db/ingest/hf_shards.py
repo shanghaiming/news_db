@@ -15,7 +15,23 @@ log = logging.getLogger("news_db.ingest.hf_shards")
 REPO = "stanford-oval/ccnews"
 DONE_FILE = "ccnews_hf_done.txt"
 MIN_DISK_GB = 50
-ATTEMPTS = 12
+ATTEMPTS = 40
+FLOOR_BYTES = 6 << 20      # a connection delivering less than this ...
+FLOOR_SECS = 30            # ... per window is throttled to a trickle; reconnect (fresh connections are fast)
+
+
+class _Trickle(httpx.ReadError):
+    pass
+
+
+def _release_memory():
+    import ctypes
+    import pyarrow as pa
+    pa.default_memory_pool().release_unused()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)   # pyarrow/glibc keep ~2GB after a shard parse on a shared machine
+    except OSError:
+        pass
 SHARD_RE = re.compile(r"^(\d{4})_\d{4}\.parquet$")
 
 COLS = {
@@ -28,8 +44,22 @@ COLS = {
 }
 
 
+LIST_CACHE = "ccnews_hf_files.json"
+
+
 def repo_files() -> list[dict]:
-    """Parquet shards of the repo via the HF API (hf-mirror, anonymous)."""
+    """Parquet shards of the repo via the HF API (hf-mirror, anonymous); cached 1h for all instances."""
+    import json
+    cache = config.RUNS / LIST_CACHE
+    if cache.exists() and time.time() - cache.stat().st_mtime < 3600:
+        return json.loads(cache.read_text())
+    files = _repo_files_remote()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(files))
+    return files
+
+
+def _repo_files_remote() -> list[dict]:
     files = []
     cursor = ""
     while True:
@@ -89,21 +119,31 @@ def download_shard(url, tmp):
         try:
             headers = {"Range": "bytes=%d-" % start}
             # HTTP/2: the xethub CDN serves httpx's default HTTP/1.1 at ~1/4 the speed (measured 0.3 vs 1.4 MB/s)
-            with httpx.Client(http2=True, trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=120)) as cl:
+            with httpx.Client(http2=True, trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=60)) as cl:
                 with cl.stream("GET", url, headers=headers) as r:
                     if r.status_code == 416:
                         return tmp
                     r.raise_for_status()
                     mode = "wb" if (r.status_code == 200 and start > 0) else "ab"   # server ignored Range
                     with open(tmp, mode) as f:
+                        t_mark, got_mark, got = time.monotonic(), 0, 0
                         for chunk in r.iter_bytes(1 << 20):
                             f.write(chunk)
+                            got += len(chunk)
+                            if got - got_mark >= FLOOR_BYTES:
+                                t_mark, got_mark = time.monotonic(), got
+                            elif time.monotonic() - t_mark >= FLOOR_SECS:
+                                raise _Trickle(f"trickle: {got - got_mark} B in {FLOOR_SECS}s; reconnecting")
             return tmp
         except httpx.HTTPError as e:
-            if attempt == ATTEMPTS - 1:
-                raise
             if os.path.exists(tmp):
                 start = os.path.getsize(tmp)
+            if isinstance(e, _Trickle):
+                log.warning("shard %s trickling (%s); reconnecting at %d MB", tmp.rsplit("/", 1)[-1], e, start >> 20)
+                time.sleep(2)
+                continue
+            if attempt == ATTEMPTS - 1:
+                raise
             log.warning("shard transfer dropped (%s); resuming at %d MB", str(e)[:80], start >> 20)
             time.sleep(min(15 * (attempt + 1), 120))
     return tmp
@@ -182,6 +222,7 @@ def fetch(source, since, until):
                 os.remove(tmp)   # e.g. "Corrupt snappy compressed data" from a transfer two instances wrote into
                 raise
         os.remove(tmp)
+        _release_memory()
         yield io.FLUSH
         dp.parent.mkdir(parents=True, exist_ok=True)
         with open(dp, "a") as f:
