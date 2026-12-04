@@ -15,6 +15,7 @@ log = logging.getLogger("news_db.ingest.hf_shards")
 REPO = "stanford-oval/ccnews"
 DONE_FILE = "ccnews_hf_done.txt"
 MIN_DISK_GB = 50
+ATTEMPTS = 12
 SHARD_RE = re.compile(r"^(\d{4})_\d{4}\.parquet$")
 
 COLS = {
@@ -79,7 +80,8 @@ def download_shard(url, tmp):
     start = 0
     if os.path.exists(tmp):
         start = os.path.getsize(tmp)
-    for attempt in range(4):
+    # the xethub CDN drops long transfers every few hundred MB; each drop is resumed from the tmp size
+    for attempt in range(ATTEMPTS):
         try:
             headers = {"Range": "bytes=%d-" % start}
             with httpx.Client(trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=120)) as cl:
@@ -92,12 +94,13 @@ def download_shard(url, tmp):
                         for chunk in r.iter_bytes(1 << 20):
                             f.write(chunk)
             return tmp
-        except httpx.HTTPError:
-            if attempt == 3:
+        except httpx.HTTPError as e:
+            if attempt == ATTEMPTS - 1:
                 raise
             if os.path.exists(tmp):
                 start = os.path.getsize(tmp)
-            time.sleep(30 * (attempt + 1))
+            log.warning("shard transfer dropped (%s); resuming at %d MB", str(e)[:80], start >> 20)
+            time.sleep(min(15 * (attempt + 1), 120))
     return tmp
 
 
@@ -128,7 +131,11 @@ def fetch(source, since, until):
             raise RuntimeError("disk below %dG, pausing hf ingest" % MIN_DISK_GB)
         url = "https://hf-mirror.com/datasets/" + REPO + "/resolve/main/" + urllib.parse.quote(name)
         tmp = str(shard_dir / (name + ".part"))
-        download_shard(url, tmp)
+        try:
+            download_shard(url, tmp)
+        except httpx.HTTPError as e:   # skip a shard the CDN keeps dropping; the supervisor's next pass retries it
+            log.error("shard %s skipped: %s", name, str(e)[:120])
+            continue
         pf = pyarrow.parquet.ParquetFile(tmp)
         cols = resolve_cols(pf.schema_arrow.names)
         if cols is None:
