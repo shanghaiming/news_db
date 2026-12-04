@@ -36,7 +36,11 @@ def repo_files() -> list[dict]:
         url = "https://hf-mirror.com/api/datasets/" + REPO + "/tree/main"
         if cursor:
             url += "?cursor=" + cursor
-        r = httpx.get(url, timeout=30, trust_env=False, follow_redirects=True)
+        for attempt in range(6):   # several year instances list the repo at once; hf-mirror answers 429
+            r = httpx.get(url, timeout=30, trust_env=False, follow_redirects=True)
+            if r.status_code != 429:
+                break
+            time.sleep(20 * (attempt + 1))
         r.raise_for_status()
         files.extend(x for x in r.json() if SHARD_RE.match(x["path"]))
         m = re.search(r"cursor=([^&>]+)", r.headers.get("Link") or "")
@@ -105,6 +109,38 @@ def download_shard(url, tmp):
     return tmp
 
 
+def _parse_lock():
+    import fcntl
+    config.RUNS.mkdir(parents=True, exist_ok=True)
+    f = open(config.RUNS / "ccnews_hf_parse.lock", "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def _shard_rows(tmp, name, dm):
+    pf = pyarrow.parquet.ParquetFile(tmp)
+    cols = resolve_cols(pf.schema_arrow.names)
+    if cols is None:
+        raise RuntimeError("unrecognized columns in %s" % name)
+    keep = [cols[k] for k in ("domain", "url", "title", "text", "date", "lang") if k in cols]
+    for batch in pf.iter_batches(batch_size=8192, columns=keep):
+        for row in batch.to_pylist():
+            outlet = outlet_for(row[cols["domain"]], dm)
+            if not outlet:
+                continue
+            text = row[cols["text"]] or ""
+            if len(text) < 200:
+                continue
+            yield {
+                "source_id": outlet,
+                "url": row[cols["url"]],
+                "title": (row[cols["title"]] or "").strip() if cols.get("title") else "",
+                "text": text,
+                "published_at": row[cols["date"]] if cols.get("date") else None,
+                "extra": {"host": row[cols["domain"]], "lang": row.get(cols["lang"]) if cols.get("lang") else None},
+            }
+
+
 def fetch(source, since, until):
     """Yield article rows from stanford-oval/ccnews shards, one shard per FLUSH."""
     resource.hf_env()   # drop broken socks env; direct to the domestic mirror
@@ -137,27 +173,14 @@ def fetch(source, since, until):
         except httpx.HTTPError as e:   # skip a shard the CDN keeps dropping; the supervisor's next pass retries it
             log.error("shard %s skipped: %s", name, str(e)[:120])
             continue
-        pf = pyarrow.parquet.ParquetFile(tmp)
-        cols = resolve_cols(pf.schema_arrow.names)
-        if cols is None:
-            raise RuntimeError("unrecognized columns in %s" % name)
-        keep = [cols[k] for k in ("domain", "url", "title", "text", "date", "lang") if k in cols]
-        for batch in pf.iter_batches(batch_size=8192, columns=keep):
-            for row in batch.to_pylist():
-                outlet = outlet_for(row[cols["domain"]], dm)
-                if not outlet:
-                    continue
-                text = row[cols["text"]] or ""
-                if len(text) < 200:
-                    continue
-                yield {
-                    "source_id": outlet,
-                    "url": row[cols["url"]],
-                    "title": (row[cols["title"]] or "").strip() if cols.get("title") else "",
-                    "text": text,
-                    "published_at": row[cols["date"]] if cols.get("date") else None,
-                    "extra": {"host": row[cols["domain"]], "lang": row.get(cols["lang"]) if cols.get("lang") else None},
-                }
+        # a shard is one 1M-row row group: pyarrow decompresses whole column chunks (~2 GB RSS), so only one
+        # instance parses at a time (the machine is shared; 8 instances parsing together would exhaust RAM)
+        with _parse_lock():
+            try:
+                yield from _shard_rows(tmp, name, dm)
+            except Exception:
+                os.remove(tmp)   # e.g. "Corrupt snappy compressed data" from a transfer two instances wrote into
+                raise
         os.remove(tmp)
         yield io.FLUSH
         dp.parent.mkdir(parents=True, exist_ok=True)

@@ -5,7 +5,7 @@
 set -u
 cd "$(dirname "$0")/.."
 MIN_VRAM=${MIN_VRAM:-3900}
-for attempt in $(seq 1 60); do
+for attempt in $(seq 1 400); do   # 400 x (180s + check) ≈ 20h: waits for other users' RAM/GPU jobs to finish
   free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
   # never compete with someone else's GPU job (e.g. a training run): wait while any other process holds >500 MiB
   busy=$(nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits | awk '$1 > 500' | wc -l)
@@ -24,6 +24,6 @@ for attempt in $(seq 1 60); do
     step report report
     echo "GPU CHAIN DONE $(date)"; exit 0
   fi
-  sleep 120
+  sleep 180
 done
-echo "GPU CHAIN GAVE UP after 60 attempts $(date)"
+echo "GPU CHAIN GAVE UP after 400 attempts $(date)"
