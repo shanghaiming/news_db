@@ -51,8 +51,9 @@ def run_source(source_id: str, since: str | None = None, until: str | None = Non
     today = dt.date.today()
     wm = get_watermark(source_id)
     start = _parse_date(since, None) or _parse_date(wm.get("last_published_at"), None) or _parse_date(src.start_date, today)
-    # month-granular transports (ccnews) must not let the -2 day buffer pull in the previous month
-    since_d = start if src.transport == "ccnews" else start - dt.timedelta(days=2)
+    # month/year-granular archive transports (ccnews, hf_shards) must not let the -2 day buffer pull in
+    # the previous month — or, for a Jan-1 start, the previous year's shards
+    since_d = start if src.transport in ("ccnews", "hf_shards") else start - dt.timedelta(days=2)
     until_d = _parse_date(until, today)
     if src.end_date:
         until_d = min(until_d, _parse_date(src.end_date, today))   # archives that stop at a fixed date

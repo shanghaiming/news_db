@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 MIN_VRAM=${MIN_VRAM:-3900}
 for attempt in $(seq 1 60); do
   free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
-  if [ "$free" -lt "$MIN_VRAM" ]; then
+  # never compete with someone else's GPU job (e.g. a training run): wait while any other process holds >500 MiB
+  busy=$(nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits | awk '$1 > 500' | wc -l)
+  if [ "$free" -lt "$MIN_VRAM" ] || [ "$busy" -gt 0 ]; then
     echo "$(date +%H:%M:%S) waiting: only ${free} MiB VRAM free"; sleep 600; continue
   fi
   echo "$(date +%H:%M:%S) coarse attempt $attempt (${free} MiB VRAM free)"
