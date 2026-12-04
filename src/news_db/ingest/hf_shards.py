@@ -107,6 +107,16 @@ def resolve_cols(names):
     return out
 
 
+_proxy_down_until = 0.0
+
+
+def _proxy_for(attempt: int):
+    """Clash exit by default (see config.HF_PROXY); go direct for 10 min after the proxy refuses connections."""
+    if not config.HF_PROXY or time.monotonic() < _proxy_down_until:
+        return None
+    return config.HF_PROXY
+
+
 def download_shard(url, tmp):
     """Stream one shard (~2 GB) with range-resume into tmp; caller deletes it after parsing.
 
@@ -119,7 +129,8 @@ def download_shard(url, tmp):
         try:
             headers = {"Range": "bytes=%d-" % start}
             # HTTP/2: the xethub CDN serves httpx's default HTTP/1.1 at ~1/4 the speed (measured 0.3 vs 1.4 MB/s)
-            with httpx.Client(http2=True, trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=60)) as cl:
+            with httpx.Client(http2=True, trust_env=False, proxy=_proxy_for(attempt), follow_redirects=True,
+                              timeout=httpx.Timeout(30, read=60)) as cl:
                 with cl.stream("GET", url, headers=headers) as r:
                     if r.status_code == 416:
                         return tmp
@@ -136,8 +147,12 @@ def download_shard(url, tmp):
                                 raise _Trickle(f"trickle: {got - got_mark} B in {FLOOR_SECS}s; reconnecting")
             return tmp
         except httpx.HTTPError as e:
+            global _proxy_down_until
             if os.path.exists(tmp):
                 start = os.path.getsize(tmp)
+            if isinstance(e, httpx.ProxyError):
+                _proxy_down_until = time.monotonic() + 600
+                log.warning("proxy %s unreachable; going direct for 10 min", config.HF_PROXY)
             if isinstance(e, _Trickle):
                 log.warning("shard %s trickling (%s); reconnecting at %d MB", tmp.rsplit("/", 1)[-1], e, start >> 20)
                 time.sleep(2)

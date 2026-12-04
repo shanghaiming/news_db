@@ -18,6 +18,9 @@ ROBOTS_EXEMPT_HOSTS = frozenset({"data.commoncrawl.org"})
 # CloudFront direct beats the local proxy UNLESS the IP is rate-limited (503): NEWS_DB_DIRECT_HOSTS=""
 # routes those hosts through the proxy instead
 DIRECT_HOSTS = frozenset(h for h in os.environ.get("NEWS_DB_DIRECT_HOSTS", "data.commoncrawl.org").split(",") if h)
+# the HF xet CDN (cas-bridge.xethub.hf.co, US) trickles at ~0.2 MB/s direct from China at peak hours but does
+# ~7 MB/s through the local Clash exit; set NEWS_DB_HF_PROXY= to force direct
+HF_PROXY = os.environ.get("NEWS_DB_HF_PROXY", "http://127.0.0.1:7897") or None
 EMBED_MODEL = "BAAI/bge-m3"
 COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
