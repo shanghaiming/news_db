@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run the GPU chain unattended on a shared card: wait for free VRAM, run coarse (resumable per 200
+# articles), retry after OOM interruptions, then chain fine -> features -> validate -> report.
+# Start: nohup bash scripts/gpu_supervisor.sh > data/runs/logs/gpu_supervisor.log 2>&1 &
+set -u
+cd "$(dirname "$0")/.."
+MIN_VRAM=${MIN_VRAM:-3900}
+for attempt in $(seq 1 60); do
+  free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
+  if [ "$free" -lt "$MIN_VRAM" ]; then
+    echo "$(date +%H:%M:%S) waiting: only ${free} MiB VRAM free"; sleep 600; continue
+  fi
+  echo "$(date +%H:%M:%S) coarse attempt $attempt (${free} MiB VRAM free)"
+  if nice -n 10 uv run --extra ml news_db extract --stage coarse >> data/runs/logs/coarse.log 2>&1; then
+    echo "$(date +%H:%M:%S) coarse done"
+    step() { echo "$(date +%H:%M:%S) $1"; nice -n 10 uv run --extra ml news_db "${@:2}" >> "data/runs/logs/$1.log" 2>&1 || echo "FAILED $1"; }
+    step fine-submit extract --stage fine-submit
+    step fine-run extract --stage fine-run
+    step feat-1 features --freq monthly
+    step feat-w features --freq weekly
+    step validate validate
+    step report report
+    echo "GPU CHAIN DONE $(date)"; exit 0
+  fi
+  sleep 120
+done
+echo "GPU CHAIN GAVE UP after 60 attempts $(date)"
