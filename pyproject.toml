@@ -3,7 +3,7 @@ name = "news_db"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "pyarrow>=17", "duckdb>=1.0", "httpx>=0.27", "trafilatura>=1.12", "selectolax>=0.3",
+  "pyarrow>=17", "duckdb>=1.0", "httpx[http2]>=0.27", "trafilatura>=1.12", "selectolax>=0.3",
   "warcio>=1.7", "pyyaml>=6", "langdetect>=1.0.9", "openpyxl>=3.1", "python-dateutil>=2.9",
   "numpy>=1.26",
 ]

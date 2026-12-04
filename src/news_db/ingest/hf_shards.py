@@ -84,7 +84,8 @@ def download_shard(url, tmp):
     for attempt in range(ATTEMPTS):
         try:
             headers = {"Range": "bytes=%d-" % start}
-            with httpx.Client(trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=120)) as cl:
+            # HTTP/2: the xethub CDN serves httpx's default HTTP/1.1 at ~1/4 the speed (measured 0.3 vs 1.4 MB/s)
+            with httpx.Client(http2=True, trust_env=False, follow_redirects=True, timeout=httpx.Timeout(30, read=120)) as cl:
                 with cl.stream("GET", url, headers=headers) as r:
                     if r.status_code == 416:
                         return tmp
