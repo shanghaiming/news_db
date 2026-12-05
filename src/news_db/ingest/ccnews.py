@@ -19,7 +19,7 @@ FIRST_MONTH = (2016, 8)
 DONE_FILE = "ccnews_done.txt"   # under config.RUNS: WARC URLs fully streamed, so an interrupted run resumes after them
 FLUSH_EVERY = 12                # WARC files (~12 GB) between a durable flush and the done-marker that follows it
 ATTEMPTS = 3
-FILE_DEADLINE = 1800            # throttled servers can trickle a connection past the read timeout; abort instead (2 GB at ~1 MB/s ≈ 30 min)
+FILE_DEADLINE = 3600            # throttled servers can trickle a connection past the read timeout; abort instead (2 GB at ~1 MB/s ≈ 33 min)
 
 
 def months_between(since: dt.date, until: dt.date):
