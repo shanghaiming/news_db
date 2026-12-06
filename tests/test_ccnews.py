@@ -3,6 +3,7 @@ import gzip
 import io
 from types import SimpleNamespace
 import httpx
+import pytest
 from warcio.archiveiterator import ArchiveIterator
 from warcio.warcwriter import WARCWriter
 from warcio.statusandheaders import StatusAndHeaders
@@ -84,3 +85,14 @@ def test_fetch_streams_and_resumes_per_file(tmp_path, monkeypatch):
     hits.clear()
     assert list(ccnews.fetch(src, dt.date(2024, 1, 1), dt.date(2024, 1, 31), client=c)) == []
     assert hits == []
+
+
+def test_guarded_reconnects_on_trickle(monkeypatch):
+    clock = {"t": 0.0}
+    monkeypatch.setattr(ccnews.time, "monotonic", lambda: clock["t"])
+    # 1 MB every 10 s: 30 s into the stream only 3 MB arrived -> trickle; a fast stream passes through
+    slow = (clock.__setitem__("t", clock["t"] + 10) or b"x" * (1 << 20) for _ in range(10))
+    with pytest.raises(ccnews._Trickle):
+        list(ccnews._guarded(slow, 0.0))
+    fast = (b"x" * (1 << 20) for _ in range(50))
+    assert sum(len(c) for c in ccnews._guarded(fast, 0.0)) == 50 << 20

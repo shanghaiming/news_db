@@ -18,8 +18,30 @@ MIN_TEXT = 200
 FIRST_MONTH = (2016, 8)
 DONE_FILE = "ccnews_done.txt"   # under config.RUNS: WARC URLs fully streamed, so an interrupted run resumes after them
 FLUSH_EVERY = 12                # WARC files (~12 GB) between a durable flush and the done-marker that follows it
-ATTEMPTS = 3
-FILE_DEADLINE = 3600            # throttled servers can trickle a connection past the read timeout; abort instead (2 GB at ~1 MB/s ≈ 33 min)
+ATTEMPTS = 6
+FILE_DEADLINE = 3600            # hard cap per attempt (2 GB at ~1 MB/s ≈ 33 min)
+TRICKLE_BYTES, TRICKLE_SECS = 6 << 20, 30   # a connection delivering less than this is throttled; reconnect at once
+
+
+class _Trickle(httpx.ReadError):
+    pass
+
+
+def _guarded(chunks, started: float):
+    """Byte stream with a per-attempt deadline and a trickle floor (a fresh connection is usually fast)."""
+    t_mark, got = None, 0
+    for chunk in chunks:
+        now = time.monotonic()
+        if now - started > FILE_DEADLINE:
+            raise httpx.ReadError(f"file exceeded {FILE_DEADLINE}s")
+        if t_mark is None:
+            t_mark, got = now, 0
+        got += len(chunk)
+        if got >= TRICKLE_BYTES:
+            t_mark, got = now, 0          # window satisfied, start a new one
+        elif now - t_mark >= TRICKLE_SECS:
+            raise _Trickle(f"trickle: fewer than {TRICKLE_BYTES} B in {TRICKLE_SECS}s")
+        yield chunk
 
 
 def months_between(since: dt.date, until: dt.date):
@@ -128,14 +150,17 @@ def _file_rows(c, url: str, domain_map: dict):
         try:
             with c.stream(url) as r:
                 r.raise_for_status()
-                for outlet, uri, date, body in iter_records(r.iter_bytes(chunk_size=1 << 20), domain_map):
-                    if time.monotonic() - started > FILE_DEADLINE:
-                        raise httpx.ReadError(f"file exceeded {FILE_DEADLINE}s")
+                chunks = r.iter_bytes(chunk_size=1 << 20)
+                for outlet, uri, date, body in iter_records(_guarded(chunks, started), domain_map):
                     row = to_row(outlet, uri, date, body)
                     if row:
                         yield row
             return
         except httpx.HTTPError as e:
+            if isinstance(e, _Trickle):
+                log.warning("%s trickling (%s); reconnecting", url, e)
+                time.sleep(2)
+                continue
             if attempt == ATTEMPTS - 1:
                 raise
             time.sleep(15 * (attempt + 1))   # CC 503 bursts last minutes; ride out before failing the month
