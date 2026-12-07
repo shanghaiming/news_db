@@ -19,8 +19,8 @@ FIRST_MONTH = (2016, 8)
 DONE_FILE = "ccnews_done.txt"   # under config.RUNS: WARC URLs fully streamed, so an interrupted run resumes after them
 FLUSH_EVERY = 12                # WARC files (~12 GB) between a durable flush and the done-marker that follows it
 ATTEMPTS = 6
-FILE_DEADLINE = 3600            # hard cap per attempt (2 GB at ~1 MB/s ≈ 33 min)
-TRICKLE_BYTES, TRICKLE_SECS = 6 << 20, 30   # a connection delivering less than this is throttled; reconnect at once
+FILE_DEADLINE = 5400            # hard cap per attempt (2 GB at the 400 KB/s floor ≈ 85 min)
+TRICKLE_BYTES, TRICKLE_SECS = 12 << 20, 30   # < 400 KB/s: reconnect at once (healthy streams do 1.8-2.5 MB/s; 1 GB must fit the deadline)
 
 
 class _Trickle(httpx.ReadError):
