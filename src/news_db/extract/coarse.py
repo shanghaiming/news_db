@@ -5,7 +5,7 @@ from news_db import config, resource
 from news_db.extract import taxonomy
 from news_db.store import io
 
-BATCH = 4   # KV cache for 8 long articles does not fit a shared 6 GB card (OOMed twice)
+BATCH = 2   # 4 and 8 OOMed on the shared 6 GB card (desktop takes ~1.8 GB); measured peak ~3.4 GB at 2
 MAX_NEW_TOKENS = 160
 CONFIDENCE_MIN = 0.6
 DIRECTIONS = {"bullish", "bearish", "tightening", "easing", "restrictive", "expansive", "neutral"}
@@ -13,7 +13,7 @@ _EMPTY = {"is_event": False, "sector": None, "sub_topic": None, "direction": "ne
 
 
 def prompt_for(row: dict) -> list[dict]:
-    text = " ".join(x for x in (row.get("title"), row.get("lead"), (row.get("body") or "")[:1200]) if x)
+    text = " ".join(x for x in (row.get("title"), row.get("lead"), (row.get("body") or "")[:800]) if x)
     system = (
         "You classify news for a commodity and macro model. Read the article and return ONLY a JSON object with keys: "
         "is_event (boolean: a concrete market-relevant event or policy action is reported, not commentary), "
@@ -61,6 +61,7 @@ class CoarseModel:
         mu.caching_allocator_warmup = lambda *a, **k: None
         bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
         self.tok = AutoTokenizer.from_pretrained(model_name)
+        self.tok.padding_side = "left"   # right padding corrupts batched generation (pad tokens land before the answer)
         self.model = AutoModelForCausalLM.from_pretrained(model_name, quantization_config=bnb, device_map="cuda", max_memory={"cuda": "4GiB"})
         self.model.eval()
         self.torch = torch

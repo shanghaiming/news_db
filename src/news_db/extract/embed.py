@@ -13,7 +13,9 @@ MAX_CHARS = 1500
 def _default_encode_fn():
     resource.hf_env()
     from sentence_transformers import SentenceTransformer
-    model = SentenceTransformer(config.EMBED_MODEL, device="cuda")
+    import torch
+    # fp16: 45.6 art/s vs 12.1 in fp32 on the RTX 3050, and half the VRAM (1.5 vs 3.0 GB peak) — measured 2026-12-12
+    model = SentenceTransformer(config.EMBED_MODEL, device="cuda", model_kwargs={"torch_dtype": torch.float16})
     model.max_seq_length = 512
 
     def encode(texts):
