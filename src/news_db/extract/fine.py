@@ -5,6 +5,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 import yaml
@@ -51,6 +53,23 @@ SCHEMA = {
 
 class WorkerError(RuntimeError):
     pass
+
+
+class RateLimited(RuntimeError):
+    """A transient 429 (concurrency / rate limit): back off and retry — unlike QuotaExhausted it must not stop the run."""
+
+
+_pace_lock, _last_start = threading.Lock(), 0.0
+
+
+def _pace():
+    """Keep group starts at least FINE_PACE seconds apart regardless of worker count."""
+    global _last_start
+    with _pace_lock:
+        wait = _last_start + config.FINE_PACE - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_start = time.monotonic()
 
 
 class QuotaExhausted(RuntimeError):
@@ -288,9 +307,11 @@ def _call_claude(items: list[dict]) -> tuple[str, dict]:
         raise WorkerError(f"no result object (exit {proc.returncode}): {proc.stderr[-300:]!r}")
     if out.get("is_error"):
         msg = f"{out.get('result', '')} {proc.stderr[-300:]}"
-        if out.get("api_error_status") == 429 or "Limit Exhausted" in msg or "insufficient" in msg.lower():
+        if "Limit Exhausted" in msg or "insufficient" in msg.lower() or "使用上限" in msg:
             m = re.search(r"reset at ([\d\-: ]+)", msg)
             raise QuotaExhausted(m.group(1).strip() if m else None)
+        if out.get("api_error_status") == 429:
+            raise RateLimited(msg.strip()[:200])
         raise WorkerError(msg.strip()[:500])
     u = out.get("usage") or {}
     return str(out.get("result") or ""), {"prompt_tokens": u.get("input_tokens"), "completion_tokens": u.get("output_tokens")}
@@ -300,7 +321,16 @@ def _process_group(gid: str, keys: set[str]) -> None:
     items = [it for it in _group_items(gid) if it["key"] in keys]
     path = _work_dir() / gid / "result.json"
     try:
-        text, usage = _call_claude(items)
+        _pace()
+        for attempt in range(6):   # concurrency limits clear on their own; ride them out before giving the group up
+            try:
+                text, usage = _call_claude(items)
+                break
+            except RateLimited:
+                if attempt == 5:
+                    raise
+                log.warning("group %s rate limited; backing off %ss", gid, 30 * (attempt + 1))
+                time.sleep(30 * (attempt + 1))
     except QuotaExhausted as e:
         path.write_text(json.dumps({"error": str(e), "quota": True}), encoding="utf-8")
         raise

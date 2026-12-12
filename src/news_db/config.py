@@ -28,7 +28,8 @@ COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 COARSE_TOP_PER_WEEK = int(os.environ.get("NEWS_DB_COARSE_TOP_PER_WEEK", "300"))
 FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
 FINE_GROUP = int(os.environ.get("NEWS_DB_FINE_GROUP", "25"))
-FINE_WORKERS = int(os.environ.get("NEWS_DB_FINE_WORKERS", "2"))
+FINE_WORKERS = int(os.environ.get("NEWS_DB_FINE_WORKERS", "1"))   # 2 parallel workers tripped the plan's concurrency limit (2026-12-12)
+FINE_PACE = float(os.environ.get("NEWS_DB_FINE_PACE", "20"))        # seconds between group starts
 CLAUDE_BIN = os.environ.get("NEWS_DB_CLAUDE_BIN", "claude")
 # settings file passed to the worker CLI (`claude --settings …`); picks up the user's glm53 profile when present
 CLAUDE_SETTINGS = os.environ.get("NEWS_DB_CLAUDE_SETTINGS") or str(Path.home() / ".claude" / "glm53.setting.json")

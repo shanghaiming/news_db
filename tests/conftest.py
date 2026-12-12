@@ -11,6 +11,7 @@ def _scratch_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(http, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(config, "FEATURES", tmp_path / "features")
     monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(config, "FINE_PACE", 0.0)   # no 20s pacing between fine groups in tests
 
 
 @pytest.fixture
