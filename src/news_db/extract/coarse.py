@@ -1,10 +1,11 @@
 import json
+import os
 import re
 from news_db import config, resource
 from news_db.extract import taxonomy
 from news_db.store import io
 
-BATCH = 8
+BATCH = 4   # KV cache for 8 long articles does not fit a shared 6 GB card (OOMed twice)
 MAX_NEW_TOKENS = 160
 CONFIDENCE_MIN = 0.6
 DIRECTIONS = {"bullish", "bearish", "tightening", "easing", "restrictive", "expansive", "neutral"}
@@ -52,6 +53,7 @@ class CoarseModel:
         resource.check(need_vram_gb=3.5)
         resource.hf_env()
         import torch
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")   # less fragmentation on a shared card
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
         import transformers.modeling_utils as mu
         # transformers>=4.5x "caching allocator warmup" re-reserves the whole model footprint (4.8 GiB) at load
