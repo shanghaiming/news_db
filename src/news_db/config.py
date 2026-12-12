@@ -23,6 +23,9 @@ DIRECT_HOSTS = frozenset(h for h in os.environ.get("NEWS_DB_DIRECT_HOSTS", "data
 HF_PROXY = os.environ.get("NEWS_DB_HF_PROXY", "http://127.0.0.1:7897") or None
 EMBED_MODEL = "BAAI/bge-m3"
 COARSE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
+# the 6 GB card cannot classify every relevant article (≈1M): coarse (and therefore fine) only runs on the
+# top-N most relevant articles of each ISO week (user decision 2026-12-12)
+COARSE_TOP_PER_WEEK = int(os.environ.get("NEWS_DB_COARSE_TOP_PER_WEEK", "300"))
 FINE_MODEL = os.environ.get("NEWS_DB_FINE_MODEL", "glm-5.3-flash")
 FINE_GROUP = int(os.environ.get("NEWS_DB_FINE_GROUP", "25"))
 FINE_WORKERS = int(os.environ.get("NEWS_DB_FINE_WORKERS", "2"))

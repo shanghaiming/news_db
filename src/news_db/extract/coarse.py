@@ -79,11 +79,22 @@ class CoarseModel:
 
 
 def _pending_sql() -> str:
+    """Relevant articles (latest score >= 0.5) ranked inside their ISO week: only the top COARSE_TOP_PER_WEEK
+    of each week are classified. The rank is computed before already-classified rows are excluded, so the
+    chosen set stays stable as runs resume and new articles arrive."""
     scores = io.latest("article_scores", "article_id")
-    return f"""SELECT a.article_id, a.title, a.lead, a.body
-               FROM ({scores}) s JOIN articles a ON a.article_id = s.article_id
+    return f"""WITH picked AS (
+                 SELECT article_id FROM (
+                     SELECT a.article_id,
+                            row_number() OVER (PARTITION BY yearweek(a.published_at)
+                                               ORDER BY s.relevant_score DESC, a.article_id) AS rk
+                     FROM ({scores}) s JOIN articles a ON a.article_id = s.article_id
+                     WHERE s.relevant_score >= 0.5)
+                 WHERE rk <= {config.COARSE_TOP_PER_WEEK})
+               SELECT a.article_id, a.title, a.lead, a.body
+               FROM picked p JOIN articles a ON a.article_id = p.article_id
                LEFT JOIN coarse_v c ON c.article_id = a.article_id
-               WHERE s.relevant_score >= 0.5 AND c.article_id IS NULL ORDER BY a.article_id"""
+               WHERE c.article_id IS NULL ORDER BY a.article_id"""
 
 
 def run(chunk: int = 200, model=None) -> int:
